@@ -2,8 +2,13 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/if.h>
+#include <linux/if_ether.h>
+#include <linux/if_packet.h>
+#include <linux/sockios.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1262,6 +1267,287 @@ static int cmd_pcap(struct dongle *d, int argc, char **argv, int json) {
     return (ok == total && total > 0) ? 0 : 1;
 }
 
+/* ---------- nexmon_montx relay ---------- */
+
+#define NEXMON_TX_DEV     "/dev/nexmon_tx"
+#define RELAY_BUF_SIZE    2048U
+
+/* Radiotap field sizes/alignments for bits 0..27 (TSFT .. LSIG). Fields 18 (XCHANNEL) and
+ * 20 (AMPDU_STATUS) are 8@4, 19 (MCS) 3@1, 21 (VHT) 12@2, 22 (TIMESTAMP) 16@4, 23 (HE)
+ * and 24 (HE_MU) are 24@2 / and 26 (ZERO_LEN_PSDU) 2@2, 27 (LSIG) 4@4. Anything after bit 27
+ * (namespaces, EXT) stops the walk; RATE/CHANNEL/FLAGS always precede those in practice. */
+static const uint8_t rtap_size[28] = {8, 1, 1, 4, 2, 1, 1, 2, 2, 2, 1, 1, 1, 1, 2, 2, 1, 1, 8, 3, 8, 12, 16, 24, 32, 0, 2, 4};
+static const uint8_t rtap_align[28] = {8, 1, 1, 2, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 2, 2, 1, 1, 4, 1, 4, 2, 4, 2, 2, 1, 2, 4};
+
+/* Extract RATE / CHANNEL / FCS from a radiotap v0 header; 0 on success (fields may be absent). */
+static int parse_radiotap_tx(const uint8_t *pkt, size_t pkt_len, size_t *rt_len_out,
+                             int *has_rate, uint8_t *rate, int *has_freq, uint32_t *freq)
+{
+    uint32_t present;
+    size_t pos = 8;
+    int bit;
+
+    *has_rate = 0;
+    *has_freq = 0;
+    *rt_len_out = 0;
+    if (pkt_len < 8U || pkt[0] != 0)
+        return -1;
+    *rt_len_out = get_le16(pkt + 2);
+    if (*rt_len_out < 8U || *rt_len_out > pkt_len)
+        return -1;
+    present = get_le32(pkt + 4);
+    for (bit = 0; bit < 28; bit++) {
+        if (!(present & (1U << bit)))
+            continue;
+        if (rtap_size[bit] == 0)
+            break;
+        pos = (pos + rtap_align[bit] - 1) & ~(size_t)(rtap_align[bit] - 1);
+        if (pos + rtap_size[bit] > *rt_len_out)
+            break;
+        if (bit == 2) {
+            *has_rate = 1;
+            *rate = pkt[pos];
+        } else if (bit == 3) {
+            *has_freq = 1;
+            *freq = get_le16(pkt + pos);
+        }
+        pos += rtap_size[bit];
+    }
+    if (present & 0xe0000000U) {
+        /* extended present words / namespaces: the header still ends at it_len */
+    }
+    return 0;
+}
+
+static int cmd_relay(struct dongle *d, int argc, char **argv, int json)
+{
+    long count = -1, relayed = 0, failed = 0, invalid = 0;
+    double idle_timeout = 0.0;
+    int fd, verbose = 0;
+    struct pollfd pfd;
+    uint8_t *buf;
+
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--count") == 0 && i + 1 < argc) {
+            char *end = NULL;
+            errno = 0;
+            count = strtol(argv[++i], &end, 10);
+            if (errno || !end || *end != '\0' || count < 0) {
+                fprintf(stderr, "error: invalid --count\n");
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--idle") == 0 && i + 1 < argc) {
+            if (parse_double_strict(argv[++i], &idle_timeout) < 0) {
+                fprintf(stderr, "error: invalid --idle\n");
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--verbose") == 0) {
+            verbose = 1;
+        } else if (strcmp(argv[i], "--json") == 0) {
+            json = 1;
+        } else {
+            fprintf(stderr, "error: unknown or incomplete option '%s' for relay\n", argv[i]);
+            return 1;
+        }
+    }
+
+    fd = open(NEXMON_TX_DEV, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) {
+        fprintf(stderr, "error: cannot open %s: %s (nexmon_montx.ko loaded and radiotap0 hooked?)\n",
+                NEXMON_TX_DEV, strerror(errno));
+        return 1;
+    }
+    if (!json)
+        printf("nexinject relay: %s -> %s via ioctl %u\n", NEXMON_TX_DEV, d->iface, NEX_INJECT_FRAME);
+
+    buf = malloc(RELAY_BUF_SIZE);
+    if (!buf) {
+        close(fd);
+        return 1;
+    }
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    while (count < 0 || relayed + failed + invalid < count) {
+        ssize_t n = read(fd, buf, RELAY_BUF_SIZE);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            if (errno == EAGAIN) {
+                int pr;
+                do {
+                    pr = poll(&pfd, 1, idle_timeout > 0.0 ? (int)(idle_timeout * 1000.0) : -1);
+                } while (pr < 0 && errno == EINTR);
+                if (pr == 0) {
+                    if (!json)
+                        printf("nexinject relay: idle timeout\n");
+                    break;
+                }
+                if (pr < 0) {
+                    fprintf(stderr, "error: poll: %s\n", strerror(errno));
+                    break;
+                }
+                continue;
+            }
+            if (errno == EMSGSIZE) {
+                invalid++;
+                fprintf(stderr, "error: frame longer than %u bytes dropped\n", RELAY_BUF_SIZE);
+                continue;
+            }
+            fprintf(stderr, "error: read %s: %s\n", NEXMON_TX_DEV, strerror(errno));
+            break;
+        }
+        size_t rt_len = 0;
+        int has_rate = 0, has_freq = 0;
+        uint8_t rate = 0;
+        uint32_t freq = 0;
+        if (parse_radiotap_tx(buf, (size_t)n, &rt_len, &has_rate, &rate, &has_freq, &freq) < 0 ||
+            rt_len >= (size_t)n) {
+            invalid++;
+            fprintf(stderr, "error: frame %ld has an invalid radiotap header\n", relayed + failed + invalid);
+            continue;
+        }
+        if (dongle_inject(d, buf + rt_len, (size_t)n - rt_len, has_freq, freq, has_rate, rate) == 0) {
+            relayed++;
+            if (!json && (verbose || relayed <= 5)) {
+                char desc[64];
+                if (has_freq && has_rate)
+                    snprintf(desc, sizeof(desc), "%u MHz, rate %u", freq, rate);
+                else if (has_freq)
+                    snprintf(desc, sizeof(desc), "%u MHz", freq);
+                else if (has_rate)
+                    snprintf(desc, sizeof(desc), "firmware channel, rate %u", rate);
+                else
+                    snprintf(desc, sizeof(desc), "firmware channel");
+                printf("relayed %ld: %zu-byte 802.11 frame (%s)\n", relayed, (size_t)n - rt_len, desc);
+            }
+        } else {
+            failed++;
+        }
+    }
+    free(buf);
+    close(fd);
+    if (json)
+        printf("{\"relayed\":%ld,\"failed\":%ld,\"invalid\":%ld}\n", relayed, failed, invalid);
+    else
+        printf("nexinject relay: relayed %ld, failed %ld, invalid %ld\n", relayed, failed, invalid);
+    return failed ? 1 : 0;
+}
+
+/* Send frames through a raw AF_PACKET socket bound to a monitor interface (radiotap0), i.e. the
+ * path tools like aireplay/mdk4/scapy use. Self-test for nexmon_montx.ko + nexinject relay. */
+static int cmd_rawtx(struct dongle *d, int argc, char **argv, int json)
+{
+    struct tx_opts opt = {
+        .has_freq = 0, .freq = 0, .has_channel = 0, .channel = 6,
+        .has_rate = 0, .rate = 0, .count = 1, .delay = 0.2,
+        .ssid = "nexmon-rawtx", .sa = "02:00:00:00:00:02",
+        .da = "ff:ff:ff:ff:ff:ff", .bssid = "ff:ff:ff:ff:ff:ff",
+        .reason = 0, .to_ds = 0, .from_ds = 0, .frame_arg = NULL
+    };
+    const char *ifname = "radiotap0";
+    char *filtered[MAX_INJECT_PAYLOAD / 8];
+    int fcs = 0, fd = -1, ok = 0, nf = 0;
+    struct sockaddr_ll sll;
+    struct ifreq ifr;
+    uint8_t rt[32], frame[MAX_INJECT_PAYLOAD], pkt[MAX_INJECT_PAYLOAD + 32];
+    uint8_t da[6], sa[6], bssid[6];
+    size_t rt_len, len, pkt_len, pos;
+    uint32_t present;
+    (void)d;
+
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--iface") == 0 && i + 1 < argc)
+            ifname = argv[++i];
+        else if (strcmp(argv[i], "--fcs") == 0)
+            fcs = 1;
+        else if (nf < (int)(sizeof(filtered) / sizeof(filtered[0])))
+            filtered[nf++] = argv[i];
+    }
+    if (parse_tx_args(nf, filtered, &opt, &json, NULL) < 0)
+        return 1;
+
+    fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    if (fd < 0) {
+        fprintf(stderr, "error: socket(AF_PACKET, SOCK_RAW): %s\n", strerror(errno));
+        return 1;
+    }
+    memset(&ifr, 0, sizeof(ifr));
+    snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", ifname);
+    if (ioctl(fd, SIOCGIFINDEX, &ifr) < 0) {
+        fprintf(stderr, "error: SIOCGIFINDEX %s: %s\n", ifname, strerror(errno));
+        close(fd);
+        return 1;
+    }
+    memset(&sll, 0, sizeof(sll));
+    sll.sll_family = AF_PACKET;
+    sll.sll_ifindex = ifr.ifr_ifindex;
+    sll.sll_halen = 6;
+    memset(sll.sll_addr, 0xff, 6);
+    if (bind(fd, (struct sockaddr *)&sll, sizeof(sll)) < 0) {
+        fprintf(stderr, "error: bind %s: %s\n", ifname, strerror(errno));
+        close(fd);
+        return 1;
+    }
+    if (parse_mac(opt.da, da) < 0 || parse_mac(opt.sa, sa) < 0 || parse_mac(opt.bssid, bssid) < 0) {
+        close(fd);
+        return 1;
+    }
+    if (!json)
+        printf("rawtx: %d probe request(s) via AF_PACKET SOCK_RAW on %s (%s FCS radiotap flag)\n",
+               opt.count, ifname, fcs ? "with" : "without");
+
+    /* radiotap v0: FLAGS @8, RATE @9 (optional), CHANNEL @10 (optional, 2-byte aligned) */
+    present = (1U << 1) | (opt.has_rate ? (1U << 2) : 0) | (opt.has_freq ? (1U << 3) : 0);
+    pos = 8;
+    rt[pos++] = fcs ? 0x10 : 0;
+    if (opt.has_rate)
+        rt[pos++] = opt.rate;
+    if (opt.has_freq) {
+        pos = (pos + 1) & ~(size_t)1;
+        put_le16(rt + pos, (uint16_t)opt.freq);
+        put_le16(rt + pos + 2, (opt.freq >= 5000U) ? 0x0100 : 0x0080);
+        pos += 4;
+    }
+    rt[0] = 0;
+    rt[1] = 0;
+    put_le16(rt + 2, (uint16_t)pos);
+    put_le32(rt + 4, present);
+    rt_len = pos;
+
+    len = build_mgmt_hdr(frame, 0, 4, 0, 0, da, sa, bssid, 0);
+    len += append_ie(frame + len, 0, (const uint8_t *)opt.ssid, strlen(opt.ssid));
+    len += append_rates_ie(frame + len);
+    if (fcs) {
+        memset(frame + len, 0, 4);
+        len += 4;
+    }
+    memcpy(pkt, rt, rt_len);
+    memcpy(pkt + rt_len, frame, len);
+    pkt_len = rt_len + len;
+
+    for (int i = 0; i < opt.count; i++) {
+        ssize_t n = send(fd, pkt, pkt_len, 0);
+        if (n < 0) {
+            fprintf(stderr, "error: send %d/%d: %s\n", i + 1, opt.count, strerror(errno));
+        } else if ((size_t)n != pkt_len) {
+            fprintf(stderr, "error: send %d/%d: short write %zd/%zu\n", i + 1, opt.count, n, pkt_len);
+        } else {
+            ok++;
+            if (!json)
+                printf("sent %d/%d (%zu byte radiotap + %zu byte frame)\n", i + 1, opt.count, rt_len, len);
+        }
+        if (i + 1 < opt.count)
+            sleep_seconds(opt.delay);
+    }
+    close(fd);
+    if (json)
+        printf("{\"sent\":%d,\"count\":%d,\"fcs\":%d,\"bytes\":%zu}\n", ok, opt.count, fcs, pkt_len);
+    else
+        printf("rawtx: queued %d/%d on %s (check `ip -s link show %s` TX counters and the relay log)\n",
+               ok, opt.count, ifname, ifname);
+    return ok == opt.count ? 0 : 1;
+}
+
 static int cmd_fwpatch(int argc, char **argv) {
     if (argc != 3) {
         fprintf(stderr, "usage: nexinject fwpatch <stock_in> <patch.nxp> <patched_out>\n");
@@ -1413,6 +1699,9 @@ static void usage(void) {
          "  data    [--channel CH | --freq MHz] [--da MAC] [--sa MAC] [--bssid MAC] [--to-ds] [--from-ds] ...\n"
          "  raw     --frame <HEX|@file> [--channel CH | --freq MHz] ...\n"
          "  pcap    <file.pcap> [--channel CH | --freq MHz] [--rate R] [--delay S]\n"
+         "  relay   [--count N] [--idle S] [--verbose]   forward /dev/nexmon_tx frames (nexmon_montx.ko)\n"
+         "  rawtx   [--iface radiotap0] [--fcs] [--count N] [--channel CH] [--freq MHz] [--rate R] [--ssid S]\n"
+         "                                            AF_PACKET SOCK_RAW probe self-test on a monitor interface\n"
          "\n"
          "Offline firmware tools (no Wi-Fi/root needed):\n"
          "  fwpatch <stock_in> <patch.nxp> <patched_out>\n"
@@ -1423,6 +1712,9 @@ int main(int argc, char **argv) {
     const char *iface = "wlan0";
     int json = 0;
     int idx = 1;
+
+    /* relay runs as a daemon: emit every line as it happens */
+    setvbuf(stdout, NULL, _IOLBF, 0);
 
     while (idx < argc) {
         if (strcmp(argv[idx], "--iface") == 0 && idx + 1 < argc) {
@@ -1470,6 +1762,10 @@ int main(int argc, char **argv) {
         rc = cmd_tx(&d, cmd, sub_argc, sub_argv, json);
     else if (strcmp(cmd, "pcap") == 0)
         rc = cmd_pcap(&d, sub_argc, sub_argv, json);
+    else if (strcmp(cmd, "relay") == 0)
+        rc = cmd_relay(&d, sub_argc, sub_argv, json);
+    else if (strcmp(cmd, "rawtx") == 0)
+        rc = cmd_rawtx(&d, sub_argc, sub_argv, json);
     else {
         fprintf(stderr, "error: unknown command '%s'\n", cmd);
         usage();

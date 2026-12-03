@@ -1,6 +1,6 @@
 # pixel7-nexmon-inject
 
-Native 802.11 management/data frame injection and monitor-mode framework for **Google Pixel 7 Pro (`cheetah`)** running BCM4389c1 Wi-Fi firmware **`20.101.91`** (`r1098710`).
+Native 802.11 monitor-mode (Radiotap RX capture), management/data frame injection and transparent `radiotap0` TX framework for **Google Pixel 7 Pro (`cheetah`)** running BCM4389c1 Wi-Fi firmware **`20.101.91`** (`r1098710`).
 
 Built as a **universal Root module (KernelSU / APatch / Magisk)** with:
 - **Zero Kali chroot / Python runtime dependency** — standalone ARM64 C binary (`nexinject`, ~26 KB, linked only against bionic `libc` + `libz`).
@@ -8,19 +8,21 @@ Built as a **universal Root module (KernelSU / APatch / Magisk)** with:
 - **Legal & open-source clean** — no proprietary Broadcom `fw_bcmdhd.bin` binary is stored in this repository or release `.zip`; module install patches `/vendor/firmware/fw_bcmdhd.bin` locally on-device and checks exact SHA-256 sums.
 - **Non-destructive & OTA-safe** — `/vendor` (read-only ext4) is never modified. At `post-fs-data`, an OTA SHA-256 guard skips mounting if a system update changed stock firmware; otherwise it stages the image on `/dev` tmpfs with `u:object_r:vendor_fw_file:s0` and bind-mounts it read-only.
 - **Zero-CLI WebUI** — includes a KernelSU / APatch / MMRL **WebUI** (`module/webroot/index.html`) alongside the `nexmode` and `nexinject` CLIs.
+- **Native `radiotap0` TX without touching the driver** — a companion kernel module (`kernel-module/nexmon_montx.c`, built against the running kernel with KCFI + MODVERSIONS) swaps only `radiotap0`'s `netdev_ops` for a writable copy, so `AF_PACKET` writes from any tool (`aireplay-ng`, `mdk4`, scapy, `nexinject rawtx`) are relayed to `ioctl 408` by `nexinject relay`.
 
 ---
 
 ## Current Status & Roadmap
 
-- **Working (`v2.0.0-dev`)**:
+- **Working (`v2.0.0`)**:
   - Daily Android Wi-Fi with stock Runtime PM & scanning preserved (dual-image swap managed by `nexmode on` / `nexmode off`).
+  - **Live Monitor RX**: with the monitor image active, `tcpdump -i radiotap0` captures every MPDU the dongle receives (management, data and control frames) as Radiotap v0 + 802.11 (16-byte header: `FLAGS`, `RATE`, `CHANNEL`, `DBM_ANTSIGNAL`, `ANTENNA`) on 2.4 GHz and 5 GHz — the firmware taps `wlc_recv()`, clones the MPDU into a fresh dongle buffer and ships it through the stock `pciedev` D2H RX-complete path, so no host driver change is needed.
   - Native 802.11 frame TX (`Probe`, `Beacon`, `Data`, `Raw`, `PCAP` replay) on verified **2.4 GHz (ch 1–13)** and **5 GHz (ch 36–165, incl. DFS)** via `SIOCDEVPRIVATE` ioctl `408` (`NEX_INJECT_FRAME`).
-  - Monitor firmware attach (`wlc_monitor_attach` + `bcmwifi_monitor_create`), 16-byte aligned ROM flashpatch, `WLC_SET_MONITOR` ioctl (`ret=0`), and `radiotap0` interface bring-up on `nexmode on`.
-  - Offline bilingual WebUI (`zh`/`en`) with staged mode-switch progress feedback and live WLC diagnostics.
-- **In Progress / Roadmap**:
-  - **Live Monitor RX (`radiotap0` capture)**: Replacing the temporary RX pass-through in `nexmon_bmac_recv_monitor` with a safe firmware-side tap-and-clone Radiotap path (cloning frames into a fresh `lbuf` with a C-built Radiotap header via `wl_sendup_monitor` without freeing pool-4 `dma_rx()` buffers directly).
-  - **Transparent `radiotap0` TX (`nexmon_montx.ko` + `nexinject relay`)**: Adding a minimal standalone KCFI-compatible companion kernel module (`nexmon_montx.ko`) exposing `/dev/nexmon_tx` plus userspace `nexinject relay` so standard `AF_PACKET` sockets on `radiotap0` transmit directly through `ioctl 408` while leaving stock `bcmdhd4389.ko` untouched.
+  - **Transparent `radiotap0` TX** (`nexmon_montx.ko` + `nexinject relay`): raw `AF_PACKET` `SOCK_RAW` frames written to `radiotap0` are validated (Radiotap v0, optional `FCS` flag stripped, 10–1024 byte management/data frame), counted in `ip -s link show radiotap0`, and injected through `ioctl 408`; `tcpdump` captures on the same interface concurrently.
+  - Offline bilingual WebUI (`zh`/`en`) with staged mode-switch progress feedback, live WLC diagnostics and `radiotap0` RX/TX + `montx`/`relay` status.
+- **Roadmap**:
+  - Rate/MCS in the RX Radiotap header (currently `RATE` = 0 = unknown for every frame), 6 GHz, A-MPDU/A-MSDU subframe radiotap fields.
+  - Per-frame TX rate/MCS from the Radiotap header (today only the legacy `RATE` field is forwarded to the firmware).
 
 See [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) for detailed firmware and host-driver findings.
 
@@ -32,6 +34,7 @@ See [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) for detailed firm
 - **Stock firmware**: `20.101.91 (wlan=r1098710 c1 release2)` — stock `/vendor/firmware/fw_bcmdhd.bin` SHA-256:
   `3a6dbf5a726304f83e154ff1b265a06c77d669506eb5c784fd864f10bdda6533`
 - **Root framework**: KernelSU (including 3.x without a metamodule), APatch, or Magisk
+- **Native `radiotap0` TX** additionally needs `nexmon_montx.ko` built for the *running* kernel (strict module loading: vermagic + `CONFIG_MODVERSIONS` CRCs + KCFI). `customize.sh` warns when the packaged module was built for another kernel; `nexmode on` then skips `insmod` and Monitor RX capture keeps working without transparent TX.
 
 ---
 
@@ -64,15 +67,25 @@ Both binaries are symlinked into `/data/adb/ksu/bin` and `/data/adb/ap/bin` (and
 ```sh
 nexmode status                     # Show firmware, staged image, mount, Wi-Fi, and WLC state
 nexmode status --json              # Machine-readable JSON status
-nexmode on 6                       # Stage monitor image, disable Android Wi-Fi, bring up WLC & radiotap0 on ch 6
-nexmode channel 149                # Switch channel immediately
+nexmode on 6                       # Stage monitor image, disable Android Wi-Fi, bring up WLC & radiotap0 on ch 6,
+                                   # insmod nexmon_montx.ko and start `nexinject relay` in the background
+nexmode channel 149                # Switch channel (radiotap0 down -> chanspec -> radiotap0 up, moves monitor to the 5G slice)
+tcpdump -i radiotap0 -n -e        # Live Radiotap capture on the current channel
+aireplay-ng --test -e test wlan0mon  # any AF_PACKET tool on radiotap0 transmits natively via the relay
 nexmode run probe --freq 2437 --ssid nexmon-test --count 3
+nexmode run rawtx --count 3 --freq 2437 --rate 12      # AF_PACKET SOCK_RAW self-test (add --fcs for a trailing FCS)
 nexmode run beacon --channel 6 --ssid test-beacon --count 3
 nexmode run data --freq 2437 --count 3
 nexmode run pcap --freq 2437 /sdcard/test.pcap
 nexmode console 15                 # Read firmware nexmon console output
-nexmode off                        # Restore daily image, reload clean fw instance & re-enable Android Wi-Fi
+nexinject relay --verbose          # Run the /dev/nexmon_tx -> ioctl 408 relay in the foreground (nexmode on starts it)
+nexmode off                        # Stop relay, rmmod nexmon_montx, restore daily image & re-enable Android Wi-Fi
 ```
+
+Notes:
+- `iw dev radiotap0 set channel N` is **not supported** by the stock `bcmdhd4389` cfg80211 layer (`Invalid argument (-22)`; `radiotap0` has no cfg80211 wdev) — use `nexmode channel N`.
+- While monitor mode is active the firmware rejects `mpc=0` (`BCME_UNSUPPORTED`); `nexinject bringup` treats this as expected and continues with `WLC_UP`/chanspec.
+- Frames sent with a Radiotap `CHANNEL` frequency of a band that is not currently up fall back to the up slice; switch the channel first (`nexmode channel`).
 
 ---
 
@@ -91,6 +104,15 @@ MONITOR_FW=/path/to/fw_bcmdhd.mon.bin \
 
 Output: `dist/nexmon-bcm4389-v2.0.0.zip` (< 400 KB, checked automatically to guarantee no `fw_bcmdhd.bin` binary is included).
 
+### 1b. Companion kernel module `nexmon_montx.ko`
+The module must be built against the source tree and build output of the **running** kernel (6.1.172 Android 14 GKI, `CONFIG_MODVERSIONS=y`, `CONFIG_CFI_CLANG=y`) with the Android kernel clang (`clang-r487747c`, 17.0.2):
+
+```sh
+make -C <kernel-src> O=<kernel-out> M="$PWD/kernel-module" ARCH=arm64 LLVM=1 LLVM_IAS=1 modules
+```
+
+`scripts/build_module.sh` either takes the result (`MONTX_KO=... MONTX_UNAME="$(adb shell uname -r)"`) or builds it itself (`KERNEL_SRC= KERNEL_OUT= LLVM_DIR=`), strips DWARF sections (`llvm-strip --strip-debug`, 434 KB -> 36 KB; relocations, `.modinfo`, `__versions` and KCFI stay intact) and verifies with `scripts/check_modversions.py` that every imported symbol carries the kernel's `Module.symvers` CRC.
+
 ### 2. Rebuilding the Firmware Patch (`firmware-patch/`)
 `firmware-patch/` contains the `20_101_91_r1098710` Nexmon patch sources (`nexmon/`), target memory/flashpatch offsets (`firmware-def/`), and `nexmon-common.patch` for upstream Nexmon (`patches/common/wrapper.c` and `patches/include/firmware_version.h`).
 
@@ -101,16 +123,17 @@ Output: `dist/nexmon-bcm4389-v2.0.0.zip` (< 400 KB, checked automatically to gua
 
 ## Repository Layout
 
-- [cli/](cli/) — Native ARM64 C99 `nexinject` CLI and `NXP1` diff patcher (`nexinject.c`, `Makefile`).
-- [firmware-patch/](firmware-patch/) — GPL-3.0 Nexmon `20_101_91_r1098710` firmware patches and target definitions.
+- [cli/](cli/) — Native ARM64 C99 `nexinject` CLI (`probe`/`beacon`/`data`/`raw`/`pcap`/`rawtx`/`relay`) and `NXP1` diff patcher (`nexinject.c`, `Makefile`).
+- [firmware-patch/](firmware-patch/) — GPL-3.0 Nexmon `20_101_91_r1098710` firmware patches and target definitions (`monitor.c` holds the `wlc_recv` RX tap and the monitor attach).
+- [kernel-module/](kernel-module/) — `nexmon_montx.c` + `Makefile`: the KCFI/MODVERSIONS companion LKM that gives `radiotap0` a native `ndo_start_xmit` and exposes `/dev/nexmon_tx`.
 - [module/](module/) — Universal Root module scripts (`customize.sh`, `post-fs-data.sh`, `uninstall.sh`, `bin/nexmode`, `webroot/index.html`).
-- [scripts/](scripts/) — Host packaging tooling (`make_nxp.py`, `build_module.sh`).
+- [scripts/](scripts/) — Host packaging tooling (`make_nxp.py`, `build_module.sh`, `check_modversions.py`).
 - [docs/](docs/) — Reverse-engineering and architectural notes.
 
 ---
 
 ## License & Disclaimer
 
-Source files under `firmware-patch/`, `cli/`, `module/`, and `scripts/` are licensed under **GPL-3.0** (see [LICENSE](LICENSE)), consistent with the Nexmon framework.
+Source files under `firmware-patch/`, `cli/`, `module/`, `scripts/`, and the kernel module (`kernel-module/`, GPL-2.0) are licensed under **GPL-3.0** (the kernel module GPL-2.0) (see [LICENSE](LICENSE)), consistent with the Nexmon framework.
 
 This project is intended solely for **authorized RF testing, wireless hardware research, and educational diagnostics** on devices you own or have explicit permission to test.

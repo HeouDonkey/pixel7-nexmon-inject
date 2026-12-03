@@ -29,6 +29,17 @@ set_perm "$NEXINJECT" 0 0 0755
 set_perm "$MODPATH/bin/nexmode" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
+# nexmon_montx.ko (native radiotap0 TX) must match the running kernel: Android kernels reject a
+# module with a different vermagic/CRC set and force-load is unavailable.
+[ -f "$MODPATH/lib/nexmon_montx.ko" ] || abort "! Missing lib/nexmon_montx.ko (nexmon_montx companion module)."
+set_perm "$MODPATH/lib/nexmon_montx.ko" 0 0 0644
+set_perm "$MODPATH/lib/nexmon_montx.meta" 0 0 0644
+MONTX_TARGET=$(sed -n 's/^MONTX_UNAME=//p' "$MODPATH/lib/nexmon_montx.meta" 2>/dev/null | tr -d '"' | head -1)
+if [ -n "$MONTX_TARGET" ] && [ "$MONTX_TARGET" != "$(uname -r)" ]; then
+  ui_print "! WARNING: nexmon_montx.ko was built for kernel $MONTX_TARGET but this device runs $(uname -r)."
+  ui_print "! Native radiotap0 TX will be unavailable (nexmode skips insmod); monitor RX capture still works."
+fi
+ui_print "- nexmon_montx.ko target kernel: ${MONTX_TARGET:-unknown} (running: $(uname -r))"
 
 [ -x "$NEXINJECT" ] || abort "! $NEXINJECT is not executable."
 [ -f "$NXP_FILE" ] || abort "! Missing $NXP_FILE."
@@ -82,5 +93,5 @@ for BIN_DIR in /data/adb/ksu/bin /data/adb/ap/bin; do
 done
 
 ui_print "- Verified patched firmware sha256: $PATCHED_SHA"
-ui_print "- Native CLI (nexmode / nexinject) + WebUI ready; nexmode on = monitor TX image."
+ui_print "- Native CLI (nexmode / nexinject) + WebUI ready; nexmode on = monitor image (RX capture + native radiotap0 TX)."
 ui_print "- Reboot to load the patched firmware cleanly."

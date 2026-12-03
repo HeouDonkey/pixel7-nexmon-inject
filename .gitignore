@@ -15,3 +15,7 @@ module/fw/fw_bcmdhd.*
 module/fw/fw.env
 module/lib/*.ko
 .DS_Store
+*.cmd
+__pycache__/
+*.pyc
+*.pyo
