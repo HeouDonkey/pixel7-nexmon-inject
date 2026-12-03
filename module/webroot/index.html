@@ -221,6 +221,75 @@ details[open] summary { color: var(--fg); margin-bottom: 10px; }
 }
 @keyframes sp { to { transform: rotate(360deg); } }
 footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 8px; }
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 200;
+  background: rgba(10, 15, 23, 0.62);
+  backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+  animation: modalFade 0.14s ease-out;
+}
+@keyframes modalFade { from { opacity: 0; } to { opacity: 1; } }
+.modal-card {
+  width: 100%; max-width: 360px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 20px;
+  padding: 20px 18px 18px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+}
+.modal-head { display: flex; align-items: center; gap: 12px; }
+.modal-icon {
+  width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 16px; font-weight: 800;
+  border: 3px solid var(--border); color: var(--primary);
+}
+.modal-icon.spin-ring {
+  border-color: rgba(59, 130, 246, 0.22);
+  border-top-color: var(--primary);
+  animation: sp 0.75s linear infinite;
+}
+.modal-icon.ok {
+  background: var(--wifi); border-color: var(--wifi); color: #ffffff;
+}
+.modal-icon.err {
+  background: var(--err); border-color: var(--err); color: #ffffff;
+}
+.modal-title { font-size: 16px; font-weight: 700; margin: 0; line-height: 1.3; }
+.modal-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.modal-prog {
+  margin: 14px 0 12px; height: 7px; border-radius: 999px; overflow: hidden;
+  background: rgba(148, 163, 184, 0.22);
+}
+.modal-prog-fill {
+  height: 100%; width: 0%; border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary), #60a5fa, var(--primary));
+  background-size: 200% 100%;
+  transition: width 0.3s ease;
+  animation: progFlow 1.6s linear infinite;
+}
+@keyframes progFlow { from { background-position: 0% 0%; } to { background-position: 200% 0%; } }
+.modal-steps { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; }
+.m-step {
+  display: flex; align-items: center; gap: 9px; font-size: 13px;
+  color: var(--muted); line-height: 1.35;
+}
+.m-step .m-ind {
+  width: 16px; height: 16px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700;
+}
+.m-step.active { color: var(--fg); font-weight: 600; }
+.m-step.active .m-ind { color: var(--primary); }
+.m-step.done { color: var(--muted); }
+.m-step.done .m-ind { color: var(--wifi); }
+.m-step.err { color: var(--err); font-weight: 600; }
+.m-step.err .m-ind { color: var(--err); }
+.modal-note { font-size: 12px; color: var(--muted); line-height: 1.45; }
+.modal-err {
+  margin-top: 10px; padding: 8px 10px; border-radius: 10px;
+  background: var(--term-bg); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35);
+  font-family: ui-monospace, monospace; font-size: 11px;
+  max-height: 120px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+}
 .hidden { display: none !important; }
 </style>
 </head>
@@ -401,6 +470,22 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
     仅限授权射频实验与自测 · /vendor 原厂只读分区未改动
   </footer>
 </div>
+<div id="busyModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div id="modalIcon" class="modal-icon spin-ring"></div>
+      <div>
+        <h3 id="modalTitle" class="modal-title">--</h3>
+        <div id="modalSub" class="modal-sub">--</div>
+      </div>
+    </div>
+    <div class="modal-prog"><div id="modalProgFill" class="modal-prog-fill"></div></div>
+    <div id="modalSteps" class="modal-steps"></div>
+    <div id="modalNote" class="modal-note"></div>
+    <pre id="modalErr" class="modal-err hidden"></pre>
+    <button type="button" id="modalCloseBtn" class="full primary hidden" style="margin-top: 12px;"></button>
+  </div>
+</div>
 <div id="toast" class="toast"></div>
 
 <script>
@@ -462,7 +547,25 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
       okExit: (s) => "已恢复日常上网 (" + s + "s)",
       okSend: "发送完成",
       failOp: "操作失败，请查看下方系统详情与调试日志",
-      noBridge: "未检测到 window.ksu 接口，请在 KernelSU / APatch / MMRL WebUI 中打开此页面。"
+      noBridge: "未检测到 window.ksu 接口，请在 KernelSU / APatch / MMRL WebUI 中打开此页面。",
+      modalHintOn: "正在切换固件与无线接口，请保持页面打开（约 6–15 秒）…",
+      modalHintTune: "正在切换监听信道，请稍候（约 4–6 秒）…",
+      modalHintOff: "正在切回日常固件并重连 Wi-Fi，请稍候…",
+      modalElapsed: (ch, s) => (ch ? "信道 " + ch + " · " : "") + "已用时 " + s + "s",
+      modalCloseErr: "查看日志并关闭",
+      modalFailTitle: "操作失败",
+      mStepsOn: (ch) => [
+        "关闭 Android Wi-Fi",
+        "切换到监控固件",
+        "唤醒射频并锁定信道 " + ch,
+        "启动 radiotap0 / nexmon_montx / relay"
+      ],
+      mStepsOff: [
+        "停止 relay 并卸载 nexmon_montx",
+        "切回日常节能固件",
+        "开启 Android Wi-Fi 并重连热点"
+      ],
+      mStepsTune: (ch) => ["重新调谐并锁定信道 " + ch]
     },
     en: {
       refresh: "Refresh",
@@ -519,7 +622,25 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
       okExit: (s) => "Daily Wi-Fi restored (" + s + "s)",
       okSend: "Sent OK",
       failOp: "Action failed; inspect debug log below",
-      noBridge: "window.ksu bridge not detected. Open inside KernelSU / APatch / MMRL WebUI."
+      noBridge: "window.ksu bridge not detected. Open inside KernelSU / APatch / MMRL WebUI.",
+      modalHintOn: "Reloading monitor firmware & radio interfaces, keep this page open (~6–15s)…",
+      modalHintTune: "Retuning monitor channel, please wait (~4–6s)…",
+      modalHintOff: "Restoring daily firmware and reconnecting Wi-Fi, please wait…",
+      modalElapsed: (ch, s) => (ch ? "Ch " + ch + " · " : "") + "Elapsed " + s + "s",
+      modalCloseErr: "Inspect Logs & Close",
+      modalFailTitle: "Operation Failed",
+      mStepsOn: (ch) => [
+        "Disable Android Wi-Fi",
+        "Switch to monitor firmware",
+        "Wake radio and tune to Ch " + ch,
+        "Bring up radiotap0 / nexmon_montx / relay"
+      ],
+      mStepsOff: [
+        "Stop relay & unload nexmon_montx",
+        "Restore daily power-saving firmware",
+        "Re-enable Android Wi-Fi & reconnect"
+      ],
+      mStepsTune: (ch) => ["Retune monitor interface to Ch " + ch]
     }
   };
 
@@ -534,6 +655,101 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
   const $ = (id) => document.getElementById(id);
   const sq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
   const chToFreq = (c) => (c >= 1 && c <= 13) ? 2407 + 5 * c : ((c >= 36 && c <= 165) ? 5000 + 5 * c : 0);
+  const nextPaint = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 25))));
+
+  let modalTimerId = null;
+  let modalStartAt = 0;
+  let modalCh = 0;
+  let modalStepEls = [];
+
+  function stopModalTimer() {
+    if (modalTimerId) { clearInterval(modalTimerId); modalTimerId = null; }
+  }
+
+  function renderModalStepState(el, state) {
+    if (!el) return;
+    el.className = "m-step " + state;
+    const ind = el.firstElementChild;
+    if (!ind) return;
+    if (state === "active") ind.innerHTML = '<span class="spin" style="width:12px;height:12px;"></span>';
+    else if (state === "done") ind.textContent = "✓";
+    else if (state === "err") ind.textContent = "✕";
+    else ind.textContent = "○";
+  }
+
+  function openModal(title, hint, stepLabels, ch) {
+    stopModalTimer();
+    modalStartAt = Date.now();
+    modalCh = ch || 0;
+    const icon = $("modalIcon");
+    icon.className = "modal-icon spin-ring";
+    icon.textContent = "";
+    $("modalTitle").textContent = title;
+    $("modalNote").textContent = hint;
+    $("modalNote").classList.remove("hidden");
+    $("modalErr").textContent = "";
+    $("modalErr").classList.add("hidden");
+    $("modalCloseBtn").classList.add("hidden");
+    $("modalProgFill").style.width = "12%";
+
+    const wrap = $("modalSteps");
+    wrap.innerHTML = "";
+    modalStepEls = stepLabels.map((lbl, idx) => {
+      const row = document.createElement("div");
+      const ind = document.createElement("span");
+      ind.className = "m-ind";
+      const txt = document.createElement("span");
+      txt.textContent = lbl;
+      row.appendChild(ind);
+      row.appendChild(txt);
+      renderModalStepState(row, idx === 0 ? "active" : "pending");
+      wrap.appendChild(row);
+      return row;
+    });
+
+    const updateElapsed = () => {
+      const sec = Math.floor((Date.now() - modalStartAt) / 1000);
+      $("modalSub").textContent = I18N[lang].modalElapsed(modalCh, sec);
+    };
+    updateElapsed();
+    modalTimerId = setInterval(updateElapsed, 500);
+    $("busyModal").classList.remove("hidden");
+  }
+
+  function updateModalStep(idx, state, pct) {
+    renderModalStepState(modalStepEls[idx], state);
+    if (typeof pct === "number") $("modalProgFill").style.width = pct + "%";
+  }
+
+  function finishModalOk(title) {
+    stopModalTimer();
+    const icon = $("modalIcon");
+    icon.className = "modal-icon ok";
+    icon.textContent = "✓";
+    $("modalTitle").textContent = title;
+    $("modalProgFill").style.width = "100%";
+    $("modalNote").classList.add("hidden");
+  }
+
+  function finishModalErr(title, detail) {
+    stopModalTimer();
+    const icon = $("modalIcon");
+    icon.className = "modal-icon err";
+    icon.textContent = "✕";
+    $("modalTitle").textContent = title;
+    $("modalNote").classList.add("hidden");
+    if (detail) {
+      $("modalErr").textContent = detail;
+      $("modalErr").classList.remove("hidden");
+    }
+    $("modalCloseBtn").textContent = I18N[lang].modalCloseErr;
+    $("modalCloseBtn").classList.remove("hidden");
+  }
+
+  function closeModal() {
+    stopModalTimer();
+    $("busyModal").classList.add("hidden");
+  }
 
   let timerId = null;
   let timerStartedAt = 0;
@@ -775,36 +991,55 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
   }
 
   async function runModeAction(act, ch) {
+    if (busy) return;
     const t = I18N[lang];
     const t0 = Date.now();
     const pri = $("btnPrimary");
     const hero = $("heroCard");
     const steps = [];
+    let modalTitle = t.busyTitleOn;
+    let modalHint = t.modalHintOn;
+    let modalLabels = [];
+    let modalChVal = ch;
 
     if (act === "on") {
       steps.push({ pct: 20, label: t.stWifiOff, cmd: sq(NEXMODE) + " step_wifi_off", show: "nexmode step_wifi_off" });
       steps.push({ pct: 50, label: t.stMonImg, cmd: sq(NEXMODE) + " step_monitor_image", show: "nexmode step_monitor_image" });
       steps.push({ pct: 78, label: t.stBringup(ch), cmd: sq(NEXMODE) + " step_bringup " + sq(ch), show: "nexmode step_bringup " + ch });
       steps.push({ pct: 94, label: t.stRtUp, cmd: sq(NEXMODE) + " step_radiotap_up", show: "nexmode step_radiotap_up" });
+      modalLabels = t.mStepsOn(ch);
     } else if (act === "off") {
       steps.push({ pct: 25, label: t.stRtDown, cmd: sq(NEXMODE) + " step_radiotap_down", show: "nexmode step_radiotap_down" });
       steps.push({ pct: 55, label: t.stDailyImg, cmd: sq(NEXMODE) + " step_daily_image", show: "nexmode step_daily_image" });
       steps.push({ pct: 85, label: t.stWifiOn(3, 3), cmd: sq(NEXMODE) + " step_wifi_on", show: "nexmode step_wifi_on" });
+      modalTitle = t.busyTitleOff;
+      modalHint = t.modalHintOff;
+      modalLabels = t.mStepsOff;
+      modalChVal = 0;
     } else {
       steps.push({ pct: 55, label: t.stTune(ch), cmd: sq(NEXMODE) + " channel " + sq(ch), show: "nexmode channel " + ch });
+      modalTitle = t.busyTitleTune(ch);
+      modalHint = t.modalHintTune;
+      modalLabels = t.mStepsTune(ch);
     }
 
     setBusy(true, "modeMsg", "");
     hero.className = "card hero state-busy";
-    $("heroTitle").textContent = act === "off" ? t.busyTitleOff : (act === "channel" ? t.busyTitleTune(ch) : t.busyTitleOn);
+    $("heroTitle").textContent = modalTitle;
     $("progWrap").classList.remove("hidden");
+    openModal(modalTitle, modalHint, modalLabels, modalChVal);
 
     const logs = [];
     let failedRes = null;
-    for (const s of steps) {
+    let failedIdx = -1;
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i];
+      if (i > 0) updateModalStep(i - 1, "done", s.pct);
+      updateModalStep(i, "active", i === 0 ? 12 : s.pct);
       $("heroSub").textContent = s.label;
       $("progFill").style.width = s.pct + "%";
       startStepTimer(pri, s.label);
+      await nextPaint();
       const res = await execRoot(s.cmd);
       const chunk = ["$ " + s.show];
       if (res.stdout) chunk.push(res.stdout.trimEnd());
@@ -813,6 +1048,8 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
       logs.push(chunk.join("\n"));
       if (res.errno !== 0) {
         failedRes = res;
+        failedIdx = i;
+        updateModalStep(i, "err");
         break;
       }
     }
@@ -820,11 +1057,15 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
     stopStepTimer();
     $("termOut").textContent = logs.join("\n\n");
     if (!failedRes) {
+      if (steps.length > 0) updateModalStep(steps.length - 1, "done", 100);
       $("progFill").style.width = "100%";
       const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
       await refreshStatus(true);
-      setBusy(false);
       const okText = act === "off" ? t.okExit(elapsed) : (act === "channel" ? t.okTune(ch, elapsed) : t.okEnter(ch, elapsed));
+      finishModalOk(okText);
+      await new Promise((r) => setTimeout(r, 750));
+      closeModal();
+      setBusy(false);
       setMsg("modeMsg", "✓ " + okText, act === "off" ? "ok" : "tx");
       showToast(okText);
     } else {
@@ -832,6 +1073,9 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
       await refreshStatus(true);
       setBusy(false);
       setMsg("modeMsg", t.failOp, "err");
+      const errDetail = ((failedRes.stderr || failedRes.stdout || "").trim() || ("exit " + failedRes.errno)) +
+        (failedIdx >= 0 ? (" (step " + (failedIdx + 1) + ")") : "");
+      finishModalErr(t.modalFailTitle, errDetail);
       showToast("Failed (exit " + failedRes.errno + ")");
     }
   }
@@ -878,6 +1122,7 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
   const validMac = (s) => /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(s.trim()) || /^[0-9a-fA-F]{12}$/.test(s.trim());
 
   $("btnSend").onclick = async () => {
+    if (busy) return;
     const t = I18N[lang];
     const ch = (lastState && lastState.wlc && lastState.wlc.channel) ? lastState.wlc.channel : selectedCh;
     const freq = chToFreq(ch);
@@ -920,6 +1165,7 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
 
     setBusy(true, "txMsg", t.busySend);
     startStepTimer($("btnSend"), t.busySend);
+    await nextPaint();
     const res = await execRoot(sq(NEXMODE) + " run " + args.map(sq).join(" "));
     setBusy(false);
     $("btnSend").textContent = t.btnSend;
@@ -948,6 +1194,12 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
     const res = await execRoot(sq(NEXMODE) + " bootlog");
     setBusy(false);
     logOut("nexmode bootlog", res, false);
+  };
+
+  $("modalCloseBtn").onclick = () => {
+    closeModal();
+    $("sysDrawer").open = true;
+    $("sysDrawer").scrollIntoView({ behavior: "smooth" });
   };
 
   $("btnClear").onclick = () => { $("termOut").textContent = "Ready."; };
