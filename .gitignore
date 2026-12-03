@@ -1,0 +1,17 @@
+build/
+dist/
+*.bin
+*.nxp
+*.zip
+*.o
+*.ko
+*.mod
+*.mod.c
+*.order
+Module.symvers
+cli/nexinject
+module/bin/nexinject
+module/fw/fw_bcmdhd.*
+module/fw/fw.env
+module/lib/*.ko
+.DS_Store

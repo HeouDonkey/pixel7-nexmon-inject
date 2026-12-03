@@ -1,0 +1,935 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BCM4389 Wi-Fi</title>
+<style>
+:root {
+  --bg: #f3f6fa;
+  --card: #ffffff;
+  --card-2: #f8fafc;
+  --fg: #0f172a;
+  --muted: #64748b;
+  --border: #e2e8f0;
+  --primary: #2563eb;
+  --primary-fg: #ffffff;
+  --wifi: #059669;
+  --tx: #2563eb;
+  --warn: #d97706;
+  --err: #dc2626;
+  --term-bg: #0b1220;
+  --term-fg: #e2e8f0;
+  --radius: 16px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0a0f17;
+    --card: #121a26;
+    --card-2: #182232;
+    --fg: #f1f5f9;
+    --muted: #94a3b8;
+    --border: #243244;
+    --primary: #3b82f6;
+    --primary-fg: #ffffff;
+    --wifi: #10b981;
+    --tx: #3b82f6;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --term-bg: #060a10;
+    --term-fg: #cbd5e1;
+  }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  padding: calc(12px + env(safe-area-inset-top)) 14px calc(24px + env(safe-area-inset-bottom));
+}
+.wrap { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 2px 2px 0;
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand h1 { font-size: 17px; margin: 0; font-weight: 700; letter-spacing: -0.01em; }
+.head-actions { display: flex; gap: 8px; align-items: center; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+.hero { transition: border-color 0.2s, background 0.2s; }
+.hero.state-wifi {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.12) 0%, var(--card) 58%);
+}
+.hero.state-tx {
+  border-color: rgba(59, 130, 246, 0.55);
+  background: linear-gradient(180deg, rgba(59, 130, 246, 0.16) 0%, var(--card) 58%);
+}
+.hero.state-idle {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.12) 0%, var(--card) 58%);
+}
+.hero.state-err {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: linear-gradient(180deg, rgba(239, 68, 68, 0.12) 0%, var(--card) 58%);
+}
+.hero.state-busy {
+  border-color: rgba(59, 130, 246, 0.6);
+  background: linear-gradient(180deg, rgba(59, 130, 246, 0.14) 0%, var(--card) 58%);
+}
+
+.hero-top { display: flex; align-items: flex-start; gap: 12px; }
+.hero-dot {
+  width: 12px; height: 12px; border-radius: 50%; margin-top: 7px; flex-shrink: 0;
+  background: var(--muted);
+}
+.state-wifi .hero-dot { background: var(--wifi); box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.2); }
+.state-tx .hero-dot {
+  background: var(--tx); box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.25);
+  animation: pulse 1.8s ease-in-out infinite;
+}
+.state-busy .hero-dot {
+  background: var(--tx); box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.25);
+  animation: pulse 0.9s ease-in-out infinite;
+}
+.state-idle .hero-dot { background: var(--warn); box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.2); }
+.state-err .hero-dot { background: var(--err); box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.2); }
+@keyframes pulse {
+  0%, 100% { box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.28); }
+  50% { box-shadow: 0 0 0 7px rgba(59, 130, 246, 0.08); }
+}
+
+.prog-wrap {
+  margin-top: 12px; height: 6px; border-radius: 999px; overflow: hidden;
+  background: rgba(148, 163, 184, 0.22);
+}
+.prog-fill {
+  height: 100%; width: 0%; border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary), #60a5fa);
+  transition: width 0.35s ease;
+}
+
+.hero-title { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
+.hero-sub { font-size: 13px; color: var(--muted); margin-top: 3px; word-break: break-word; }
+
+.section-label { font-size: 12px; color: var(--muted); font-weight: 600; margin: 14px 0 6px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+button, select, input, textarea { font: inherit; color: var(--fg); }
+button {
+  min-height: 44px; padding: 0 14px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--card-2);
+  font-weight: 600; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+}
+button:active { transform: scale(0.985); }
+button:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+button.full { width: 100%; min-height: 48px; font-size: 15px; }
+button.primary { background: var(--primary); color: #ffffff; border-color: transparent; }
+button.wifi-btn { background: var(--wifi); color: #ffffff; border-color: transparent; }
+button.outline { background: transparent; border-color: var(--border); flex: 1; }
+button.chip { min-height: 36px; padding: 0 12px; font-size: 13px; border-radius: 999px; }
+button.chip.active { background: var(--primary); color: #ffffff; border-color: transparent; }
+button.sm { min-height: 34px; padding: 0 11px; font-size: 12px; border-radius: 10px; }
+
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.card-title { font-weight: 700; font-size: 16px; margin: 0; }
+.tag {
+  font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+  background: var(--card-2); border: 1px solid var(--border); color: var(--muted);
+}
+.tag.live { color: var(--tx); border-color: rgba(59, 130, 246, 0.35); background: rgba(59, 130, 246, 0.1); }
+
+.tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 12px; }
+.tabs button { min-height: 38px; padding: 0 13px; font-size: 13px; white-space: nowrap; flex: 1; }
+.tabs button.active { background: var(--primary); color: #ffffff; border-color: transparent; }
+
+.field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+.field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+input[type="text"], input[type="number"], select, textarea {
+  width: 100%; min-height: 44px; padding: 8px 12px; border-radius: 11px;
+  border: 1px solid var(--border); background: var(--card-2);
+}
+select.ch-select { width: auto; min-height: 36px; padding: 0 10px; font-size: 13px; border-radius: 999px; }
+textarea { min-height: 84px; font-family: ui-monospace, monospace; font-size: 12px; resize: vertical; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.chk { display: flex; align-items: center; gap: 8px; min-height: 38px; font-size: 13px; }
+
+.locked-hint {
+  padding: 12px 14px; border-radius: 12px; background: var(--card-2);
+  border: 1px dashed var(--border); color: var(--muted); font-size: 13px; text-align: center;
+}
+.op-msg { margin-top: 10px; font-size: 13px; color: var(--muted); text-align: center; min-height: 18px; }
+.op-msg.ok { color: var(--wifi); font-weight: 600; }
+.op-msg.tx { color: var(--tx); font-weight: 600; }
+.op-msg.err { color: var(--err); font-weight: 600; }
+
+details.sub {
+  border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px;
+  background: var(--card-2); margin-bottom: 12px;
+}
+details summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+  font-weight: 600; font-size: 13px; color: var(--muted); min-height: 26px;
+}
+details summary::-webkit-details-marker { display: none; }
+details summary .chev { transition: transform 0.2s; font-size: 11px; }
+details[open] summary .chev { transform: rotate(90deg); }
+details[open] summary { color: var(--fg); margin-bottom: 10px; }
+
+.kv-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.kv-row {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 8px 10px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--border);
+}
+.kv-row .k { font-size: 11px; color: var(--muted); }
+.kv-row .v { font-size: 12px; font-weight: 600; font-family: ui-monospace, monospace; word-break: break-word; }
+
+.term {
+  background: var(--term-bg); color: var(--term-fg);
+  border-radius: 10px; padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+  white-space: pre-wrap; word-break: break-word;
+  max-height: 220px; overflow-y: auto; border: 1px solid var(--border);
+}
+.notice {
+  font-size: 12px; padding: 10px 12px; border-radius: 12px;
+  background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: var(--warn);
+}
+.toast {
+  position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom));
+  transform: translateX(-50%); background: #0f172a; color: #f8fafc;
+  padding: 10px 16px; border-radius: 999px; font-size: 13px; font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32); opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99;
+}
+.toast.show { opacity: 1; }
+.spin {
+  display: inline-block; width: 14px; height: 14px;
+  border: 2px solid currentColor; border-top-color: transparent;
+  border-radius: 50%; animation: sp 0.7s linear infinite;
+}
+@keyframes sp { to { transform: rotate(360deg); } }
+footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 8px; }
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/>
+        <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/>
+      </svg>
+      <h1>BCM4389 Wi-Fi</h1>
+    </div>
+    <div class="head-actions">
+      <button class="sm" id="langBtn" type="button">EN</button>
+      <button class="sm" id="refreshBtn" type="button"><span id="refTxt">刷新</span></button>
+    </div>
+  </header>
+
+  <div id="bridgeWarn" class="notice hidden"></div>
+
+  <!-- 1. Hero Mode Card -->
+  <section class="card hero" id="heroCard">
+    <div class="hero-top">
+      <span class="hero-dot"></span>
+      <div>
+        <h2 class="hero-title" id="heroTitle">--</h2>
+        <div class="hero-sub" id="heroSub">--</div>
+      </div>
+    </div>
+
+    <div id="channelBlock">
+      <div class="section-label" id="chanLabel">目标信道（点击即切换）</div>
+      <div class="row">
+        <div class="chips" id="chChips">
+          <button type="button" class="chip" data-ch="1">1</button>
+          <button type="button" class="chip active" data-ch="6">6</button>
+          <button type="button" class="chip" data-ch="11">11</button>
+          <button type="button" class="chip" data-ch="36">36 (5G)</button>
+          <button type="button" class="chip" data-ch="149">149 (5G)</button>
+        </div>
+        <select id="modeChannel" class="ch-select">
+          <optgroup label="2.4 GHz (已实测)">
+            <option value="1">Ch 1</option><option value="2">Ch 2</option>
+            <option value="3">Ch 3</option><option value="4">Ch 4</option>
+            <option value="5">Ch 5</option><option value="6" selected>Ch 6</option>
+            <option value="7">Ch 7</option><option value="8">Ch 8</option>
+            <option value="9">Ch 9</option><option value="10">Ch 10</option>
+            <option value="11">Ch 11</option><option value="12">Ch 12 (JP/EU)</option>
+            <option value="13">Ch 13 (JP/EU)</option>
+          </optgroup>
+          <optgroup label="5 GHz (已实测)">
+            <option value="36">Ch 36</option><option value="40">Ch 40</option>
+            <option value="44">Ch 44</option><option value="48">Ch 48</option>
+            <option value="52">Ch 52 (DFS)</option><option value="56">Ch 56 (DFS)</option>
+            <option value="60">Ch 60 (DFS)</option><option value="64">Ch 64 (DFS)</option>
+            <option value="100">Ch 100 (DFS)</option><option value="104">Ch 104 (DFS)</option>
+            <option value="108">Ch 108 (DFS)</option><option value="112">Ch 112 (DFS)</option>
+            <option value="116">Ch 116 (DFS)</option><option value="120">Ch 120 (DFS)</option>
+            <option value="124">Ch 124 (DFS)</option><option value="128">Ch 128 (DFS)</option>
+            <option value="132">Ch 132 (DFS)</option><option value="136">Ch 136 (DFS)</option>
+            <option value="140">Ch 140 (DFS)</option><option value="144">Ch 144 (DFS)</option>
+            <option value="149">Ch 149</option><option value="153">Ch 153</option>
+            <option value="157">Ch 157</option><option value="161">Ch 161</option>
+            <option value="165">Ch 165</option>
+          </optgroup>
+        </select>
+      </div>
+    </div>
+
+    <div id="heroActions" class="row" style="margin-top: 14px;">
+      <button type="button" class="full primary hidden" id="btnPrimary"></button>
+      <button type="button" class="outline hidden" id="btnSecondary"></button>
+    </div>
+    <div id="progWrap" class="prog-wrap hidden"><div id="progFill" class="prog-fill"></div></div>
+    <div id="modeMsg" class="op-msg hidden"></div>
+  </section>
+
+  <!-- 2. Streamlined TX Card -->
+  <section class="card" id="txCard">
+    <div class="card-head">
+      <h2 class="card-title" data-i18n="txTitle">测试发包</h2>
+      <span class="tag" id="txBadge">--</span>
+    </div>
+
+    <div id="txLockedHint" class="locked-hint"></div>
+
+    <div id="txBody" class="hidden">
+      <div class="tabs" id="txTabs">
+        <button type="button" class="active" data-tab="probe">Probe</button>
+        <button type="button" data-tab="beacon">Beacon</button>
+        <button type="button" data-tab="data">Data</button>
+        <button type="button" data-tab="rawpcap">Raw / PCAP</button>
+      </div>
+
+      <div class="field" id="fSsid">
+        <label>SSID</label>
+        <input id="txSsid" type="text" value="nexmon-test" maxlength="32">
+      </div>
+
+      <div class="row hidden" id="fDataFlags" style="margin-bottom: 10px;">
+        <label class="chk"><input type="checkbox" id="txToDs"> To-DS</label>
+        <label class="chk"><input type="checkbox" id="txFromDs"> From-DS</label>
+      </div>
+
+      <div id="pRawPcap" class="hidden">
+        <div class="row" style="margin-bottom: 10px;">
+          <button type="button" class="chip active" id="rpHexBtn">Raw Hex</button>
+          <button type="button" class="chip" id="rpPcapBtn">PCAP 文件</button>
+        </div>
+        <div class="field" id="fRaw">
+          <label data-i18n="lRaw">802.11 帧 Hex（无 FCS，>=24 字节，支持 @文件）</label>
+          <textarea id="txRaw" placeholder="40000000ffffffffffff020000000001ffffffffffff00000000"></textarea>
+        </div>
+        <div class="field hidden" id="fPcap">
+          <label data-i18n="lPcap">PCAP 文件路径（Linktype 127 或 105）</label>
+          <input id="txPcap" type="text" placeholder="/sdcard/test.pcap">
+        </div>
+      </div>
+
+      <div class="field" id="fCount">
+        <label data-i18n="lCount">发送次数</label>
+        <div class="row">
+          <div class="chips" id="cntChips">
+            <button type="button" class="chip" data-cnt="1">1 次</button>
+            <button type="button" class="chip active" data-cnt="3">3 次</button>
+            <button type="button" class="chip" data-cnt="10">10 次</button>
+          </div>
+          <input id="txCount" type="number" value="3" min="1" max="500" style="width: 92px; min-height: 36px;">
+        </div>
+      </div>
+
+      <details class="sub" id="advDrawer">
+        <summary>
+          <span data-i18n="advTitle">高级参数（MAC / 间隔 / 速率）</span>
+          <span class="chev">▶</span>
+        </summary>
+        <div class="grid-2">
+          <div class="field"><label data-i18n="lSa">源 MAC (SA)</label><input id="txSa" type="text" value="02:00:00:00:00:01"></div>
+          <div class="field" id="fDa"><label data-i18n="lDa">目的 MAC (DA)</label><input id="txDa" type="text" value="ff:ff:ff:ff:ff:ff"></div>
+        </div>
+        <div class="field" id="fBssid"><label>BSSID</label><input id="txBssid" type="text" value="02:00:00:00:00:03"></div>
+        <div class="grid-2">
+          <div class="field"><label data-i18n="lDelay">间隔 (秒)</label><input id="txDelay" type="number" value="0.2" step="0.05" min="0"></div>
+          <div class="field"><label data-i18n="lRate">速率 (500kbps, 留空自动)</label><input id="txRate" type="number" placeholder="0" min="0" max="255"></div>
+        </div>
+      </details>
+
+      <button type="button" class="full primary" id="btnSend" data-i18n="btnSend">发送测试帧</button>
+      <div id="txMsg" class="op-msg hidden"></div>
+    </div>
+  </section>
+
+  <!-- 3. Bottom Collapsed System Details & Logs -->
+  <details class="card" id="sysDrawer">
+    <summary>
+      <span data-i18n="sysTitle">系统详情与调试日志</span>
+      <span class="chev">▶</span>
+    </summary>
+    <div class="kv-list">
+      <div class="kv-row"><div class="k" data-i18n="kFw">固件版本</div><div class="v" id="vFw">--</div></div>
+      <div class="kv-row"><div class="k" data-i18n="kMount">挂载状态</div><div class="v" id="vMount">--</div></div>
+      <div class="kv-row"><div class="k" data-i18n="kWlc">WLC 射频状态</div><div class="v" id="vWlc">--</div></div>
+      <div class="kv-row"><div class="k" data-i18n="kIf">接口与 Wi-Fi</div><div class="v" id="vIf">--</div></div>
+    </div>
+    <div class="row" style="margin-bottom: 10px;">
+      <button type="button" class="sm" id="btnConsole" data-i18n="btnConsole">芯片日志</button>
+      <button type="button" class="sm" id="btnBootlog" data-i18n="btnBootlog">挂载日志</button>
+      <button type="button" class="sm" id="btnClear" data-i18n="btnClear">清空</button>
+    </div>
+    <div class="term" id="termOut">Ready.</div>
+  </details>
+
+  <footer data-i18n="footer">
+    仅限授权射频实验与自测 · /vendor 原厂只读分区未改动
+  </footer>
+</div>
+<div id="toast" class="toast"></div>
+
+<script>
+(() => {
+  const NEXMODE = "/data/adb/modules/nexmon-bcm4389/bin/nexmode";
+  const I18N = {
+    zh: {
+      refresh: "刷新",
+      tWifi: "日常上网模式",
+      sWifiConn: (ssid, ip) => "已连接 " + ssid + (ip ? " · " + ip : ""),
+      sWifiNoAp: "Android Wi-Fi 已开启（暂未连接热点）",
+      tTx: (ch, band) => "无线注入模式 · 信道 " + ch + (band ? " (" + band + ")" : ""),
+      sTx: "Android Wi-Fi 已暂停 · 射频已就绪",
+      tIdle: "待机模式（Wi-Fi 已关闭）",
+      sIdle: "补丁固件已就绪，选择下方模式立即启动",
+      tErr: "补丁固件未激活",
+      sErr: "请确认已在 KernelSU 启用模块并重启手机",
+      chanPick: "目标信道（进入注入模式时锁定）",
+      chanLive: "当前信道（点选下方信道立即切换）",
+      btnEnterTx: (ch) => "开启无线注入模式（信道 " + ch + "）",
+      btnExitTx: "退出注入，恢复日常上网",
+      btnEnableWifi: "打开日常 Wi-Fi",
+      txTitle: "测试发包",
+      txNeedTx: "请先开启注入模式",
+      txLockedWifi: "当前处于日常上网模式，开启上方「无线注入模式」后即可发包测试。",
+      txLockedOther: "当前未进入注入模式，点击上方按钮开启后即可发包测试。",
+      lRaw: "802.11 帧 Hex（无 FCS，>=24 字节，支持 @文件）",
+      lPcap: "PCAP 文件路径（Linktype 127 或 105）",
+      lCount: "发送次数",
+      advTitle: "高级参数（MAC / 间隔 / 速率）",
+      lSa: "源 MAC (SA)", lDa: "目的 MAC (DA)",
+      lDelay: "间隔 (秒)", lRate: "速率 (500kbps, 留空自动)",
+      btnSend: "发送测试帧",
+      sysTitle: "系统详情与调试日志",
+      kFw: "固件版本", kMount: "挂载状态", kWlc: "WLC 射频状态", kIf: "接口与 Wi-Fi",
+      btnConsole: "芯片日志", btnBootlog: "挂载日志", btnClear: "清空",
+      footer: "仅限授权射频实验与自测 · /vendor 原厂只读分区未改动",
+      busyTitleOn: "正在开启无线注入模式…",
+      busyTitleTune: (ch) => "正在切换到信道 " + ch + "…",
+      busyTitleOff: "正在恢复日常上网…",
+      stWifiOff: "[1/3] 正在关闭 Android Wi-Fi…",
+      stReload: "[2/3] 正在重载补丁固件…",
+      stBringup: (ch) => "[3/3] 正在唤醒射频锁定信道 " + ch + "…",
+      stResetFw: "[1/2] 正在重置固件省电状态…",
+      stWifiOn: (n, tot) => "[" + n + "/" + tot + "] 正在开启 Wi-Fi 并重连热点…",
+      stTune: (ch) => "正在调谐到信道 " + ch + "…",
+      busySend: "正在发送测试帧…",
+      okEnter: (ch, s) => "已开启注入模式 · 信道 " + ch + " (" + s + "s)",
+      okTune: (ch, s) => "已切换到信道 " + ch + " (" + s + "s)",
+      okExit: (s) => "已恢复日常上网 (" + s + "s)",
+      okSend: "发送完成",
+      failOp: "操作失败，请查看下方系统详情与调试日志",
+      noBridge: "未检测到 window.ksu 接口，请在 KernelSU / APatch / MMRL WebUI 中打开此页面。"
+    },
+    en: {
+      refresh: "Refresh",
+      tWifi: "Daily Wi-Fi Mode",
+      sWifiConn: (ssid, ip) => "Connected to " + ssid + (ip ? " · " + ip : ""),
+      sWifiNoAp: "Android Wi-Fi is on (not connected)",
+      tTx: (ch, band) => "TX Injection Mode · Ch " + ch + (band ? " (" + band + ")" : ""),
+      sTx: "Android Wi-Fi paused · Radio up and ready",
+      tIdle: "Standby (Wi-Fi Off)",
+      sIdle: "Patched firmware ready; choose a mode below",
+      tErr: "Patched Firmware Inactive",
+      sErr: "Enable the module in KernelSU and reboot",
+      chanPick: "Target Channel (for TX mode)",
+      chanLive: "Active Channel (tap below to tune immediately)",
+      btnEnterTx: (ch) => "Enable TX Mode (Ch " + ch + ")",
+      btnExitTx: "Exit TX & Restore Wi-Fi",
+      btnEnableWifi: "Turn On Daily Wi-Fi",
+      txTitle: "802.11 TX Self-Test",
+      txNeedTx: "TX mode required",
+      txLockedWifi: "Currently in Daily Wi-Fi mode. Enable TX mode above to send test frames.",
+      txLockedOther: "Not in TX mode yet. Enable TX mode above to send test frames.",
+      lRaw: "802.11 Frame Hex (no FCS, >=24B, or @file)",
+      lPcap: "PCAP File Path (Linktype 127 or 105)",
+      lCount: "Count",
+      advTitle: "Advanced (MAC / Delay / Rate)",
+      lSa: "Source MAC (SA)", lDa: "Dest MAC (DA)",
+      lDelay: "Delay (sec)", lRate: "Rate (500kbps, blank = auto)",
+      btnSend: "Send Test Frames",
+      sysTitle: "System Details & Debug Logs",
+      kFw: "Firmware", kMount: "Bind Mount", kWlc: "WLC Radio State", kIf: "Interface & Wi-Fi",
+      btnConsole: "FW Console", btnBootlog: "Boot Log", btnClear: "Clear",
+      footer: "Authorized RF testing only · /vendor remains untouched",
+      busyTitleOn: "Enabling TX Mode…",
+      busyTitleTune: (ch) => "Tuning to Channel " + ch + "…",
+      busyTitleOff: "Restoring Daily Wi-Fi…",
+      stWifiOff: "[1/3] Turning off Android Wi-Fi…",
+      stReload: "[2/3] Reloading patched firmware…",
+      stBringup: (ch) => "[3/3] Bringing up radio on Ch " + ch + "…",
+      stResetFw: "[1/2] Resetting firmware power state…",
+      stWifiOn: (n, tot) => "[" + n + "/" + tot + "] Reconnecting Wi-Fi…",
+      stTune: (ch) => "Tuning to channel " + ch + "…",
+      busySend: "Sending test frames…",
+      okEnter: (ch, s) => "TX mode active · Ch " + ch + " (" + s + "s)",
+      okTune: (ch, s) => "Tuned to Ch " + ch + " (" + s + "s)",
+      okExit: (s) => "Daily Wi-Fi restored (" + s + "s)",
+      okSend: "Sent OK",
+      failOp: "Action failed; inspect debug log below",
+      noBridge: "window.ksu bridge not detected. Open inside KernelSU / APatch / MMRL WebUI."
+    }
+  };
+
+  let lang = "zh";
+  let curTab = "probe";
+  let rawMode = "raw";
+  let selectedCh = 6;
+  let lastState = null;
+  let busy = false;
+  let cbSeq = 0;
+
+  const $ = (id) => document.getElementById(id);
+  const sq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+  const chToFreq = (c) => (c >= 1 && c <= 13) ? 2407 + 5 * c : ((c >= 36 && c <= 165) ? 5000 + 5 * c : 0);
+
+  let timerId = null;
+  let timerStartedAt = 0;
+  let timerBtn = null;
+  let timerLabel = "";
+
+  function startStepTimer(btn, label) {
+    timerBtn = btn;
+    timerLabel = label;
+    if (!timerStartedAt) timerStartedAt = Date.now();
+    const render = () => {
+      const sec = Math.floor((Date.now() - timerStartedAt) / 1000);
+      if (timerBtn) {
+        timerBtn.innerHTML = '<span class="spin"></span><span>' + timerLabel + " (" + sec + "s)</span>";
+      }
+    };
+    render();
+    if (!timerId) timerId = setInterval(render, 500);
+  }
+
+  function stopStepTimer() {
+    if (timerId) { clearInterval(timerId); timerId = null; }
+    timerStartedAt = 0;
+    timerBtn = null;
+    timerLabel = "";
+  }
+
+  function showToast(msg) {
+    try { if (window.ksu && typeof window.ksu.toast === "function") { window.ksu.toast(msg); } } catch (_) {}
+    const t = $("toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    clearTimeout(t._tid);
+    t._tid = setTimeout(() => t.classList.remove("show"), 2500);
+  }
+
+  function execRoot(cmd) {
+    return new Promise((resolve) => {
+      if (!window.ksu || typeof window.ksu.exec !== "function") {
+        resolve({ errno: -1, stdout: "", stderr: I18N[lang].noBridge });
+        return;
+      }
+      const cb = "nex_cb_" + Date.now() + "_" + (++cbSeq);
+      window[cb] = (errno, stdout, stderr) => {
+        delete window[cb];
+        resolve({ errno: Number(errno), stdout: stdout || "", stderr: stderr || "" });
+      };
+      try {
+        window.ksu.exec(cmd, JSON.stringify({}), cb);
+      } catch (e) {
+        delete window[cb];
+        resolve({ errno: -1, stdout: "", stderr: String(e) });
+      }
+    });
+  }
+
+  function setMsg(elId, text, cls) {
+    const el = $(elId);
+    if (!text) { el.className = "op-msg hidden"; el.textContent = ""; return; }
+    el.textContent = text;
+    el.className = "op-msg" + (cls ? " " + cls : "");
+  }
+
+  function logOut(title, res, openOnErr) {
+    const lines = [];
+    if (title) lines.push("$ " + title);
+    if (res.stdout) lines.push(res.stdout.trimEnd());
+    if (res.stderr) lines.push("[stderr] " + res.stderr.trimEnd());
+    lines.push("[exit " + res.errno + "]");
+    $("termOut").textContent = lines.join("\n");
+    if (openOnErr && res.errno !== 0) $("sysDrawer").open = true;
+  }
+
+  function setBusy(state, msgId, label) {
+    busy = state;
+    document.querySelectorAll("button, select").forEach((el) => {
+      if (el.id !== "langBtn") el.disabled = state;
+    });
+    $("refTxt").innerHTML = state ? '<span class="spin"></span>' : I18N[lang].refresh;
+    if (!state) {
+      stopStepTimer();
+      $("progWrap").classList.add("hidden");
+      $("progFill").style.width = "0%";
+    }
+    if (state && msgId !== undefined) setMsg(msgId, label || "", "");
+  }
+
+  function syncChannelUi(ch) {
+    selectedCh = Number(ch) || 6;
+    const sel = $("modeChannel");
+    if (!Array.from(sel.options).some((o) => Number(o.value) === selectedCh)) {
+      const opt = document.createElement("option");
+      opt.value = String(selectedCh);
+      opt.textContent = "Ch " + selectedCh;
+      sel.appendChild(opt);
+    }
+    sel.value = String(selectedCh);
+    document.querySelectorAll("#chChips button").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.ch) === selectedCh);
+    });
+  }
+
+  function renderState(st) {
+    lastState = st;
+    const t = I18N[lang];
+    const hero = $("heroCard");
+    const pri = $("btnPrimary");
+    const sec = $("btnSecondary");
+    const standby = !st.fw_active && st.mounted && st.fw_file_state === "patched" && !st.fw_version;
+    const ready = st.fw_active || (st.mounted && st.fw_file_state === "patched");
+
+    if (st.mode === "injection" && st.wlc && st.wlc.channel) {
+      syncChannelUi(st.wlc.channel);
+    }
+
+    pri.className = "full primary";
+    sec.className = "outline hidden";
+    $("channelBlock").classList.toggle("hidden", !ready);
+
+    if (!ready) {
+      hero.className = "card hero state-err";
+      $("heroTitle").textContent = t.tErr;
+      $("heroSub").textContent = t.sErr;
+      pri.classList.add("hidden");
+    } else if (st.mode === "injection") {
+      const ch = (st.wlc && st.wlc.channel) ? st.wlc.channel : selectedCh;
+      const band = (st.wlc && st.wlc.band && st.wlc.band !== "none") ? st.wlc.band : (ch > 14 ? "5G" : "2.4G");
+      hero.className = "card hero state-tx";
+      $("heroTitle").textContent = t.tTx(ch, band);
+      $("heroSub").textContent = t.sTx;
+      $("chanLabel").textContent = t.chanLive;
+      pri.className = "full wifi-btn";
+      pri.textContent = t.btnExitTx;
+      pri.dataset.act = "off";
+    } else if (st.mode === "wifi") {
+      hero.className = "card hero state-wifi";
+      $("heroTitle").textContent = t.tWifi;
+      $("heroSub").textContent = st.wifi_ssid ? t.sWifiConn(st.wifi_ssid, st.wifi_ip) : t.sWifiNoAp;
+      $("chanLabel").textContent = t.chanPick;
+      pri.textContent = t.btnEnterTx(selectedCh);
+      pri.dataset.act = "on";
+    } else {
+      hero.className = "card hero state-idle";
+      $("heroTitle").textContent = t.tIdle;
+      $("heroSub").textContent = t.sIdle;
+      $("chanLabel").textContent = t.chanPick;
+      pri.textContent = t.btnEnterTx(selectedCh);
+      pri.dataset.act = "on";
+      sec.classList.remove("hidden");
+      sec.textContent = t.btnEnableWifi;
+      sec.dataset.act = "off";
+    }
+
+    const inTx = (st.mode === "injection");
+    $("txBody").classList.toggle("hidden", !inTx);
+    $("txLockedHint").classList.toggle("hidden", inTx);
+    if (inTx) {
+      const ch = (st.wlc && st.wlc.channel) ? st.wlc.channel : selectedCh;
+      const f = chToFreq(ch);
+      $("txBadge").textContent = (lang === "zh" ? "信道 " : "Ch ") + ch + (f ? " · " + f + " MHz" : "");
+      $("txBadge").className = "tag live";
+    } else {
+      $("txBadge").textContent = t.txNeedTx;
+      $("txBadge").className = "tag";
+      $("txLockedHint").textContent = (st.mode === "wifi") ? t.txLockedWifi : t.txLockedOther;
+    }
+
+    $("vFw").textContent = standby ? "Standby (bind-mounted patched image)" : (st.fw_version || "--");
+    $("vMount").textContent = (st.mounted ? "bind-mounted" : "not mounted") + " · " + st.fw_file_state + " (" + (st.fw_file_sha || "").slice(0, 12) + ")";
+    $("vWlc").textContent = st.wlc
+      ? ("pub_up=" + st.wlc.pub_up + " hw_up=" + st.wlc.hw_up + " 2g=" + st.wlc.hw_up_2g + " 5g=" + st.wlc.hw_up_5g + " cs=" + st.wlc.chanspec)
+      : (st.wlan0_up ? "wlan0 UP (no WLC info)" : "wlan0 DOWN");
+    $("vIf").textContent = "wifi=" + (st.wifi_enabled ? "ON" : "OFF") + " wlan0=" + (st.wlan0_up ? "UP" : "DOWN") +
+      (st.wifi_ssid ? (" ssid=" + st.wifi_ssid) : "") + (st.wifi_ip ? (" ip=" + st.wifi_ip) : "");
+  }
+
+  function applyLang() {
+    const t = I18N[lang];
+    $("langBtn").textContent = lang === "zh" ? "EN" : "中文";
+    if (!busy) $("refTxt").textContent = t.refresh;
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const k = el.getAttribute("data-i18n");
+      if (t[k]) el.textContent = t[k];
+    });
+    if (!window.ksu) $("bridgeWarn").textContent = t.noBridge;
+    if (lastState) renderState(lastState);
+  }
+
+  function updateTabFields() {
+    document.querySelectorAll("#txTabs button").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === curTab);
+    });
+    const isP = curTab === "probe";
+    const isB = curTab === "beacon";
+    const isD = curTab === "data";
+    const isRP = curTab === "rawpcap";
+
+    $("fSsid").classList.toggle("hidden", !(isP || isB));
+    $("fDataFlags").classList.toggle("hidden", !isD);
+    $("pRawPcap").classList.toggle("hidden", !isRP);
+    $("fRaw").classList.toggle("hidden", !(isRP && rawMode === "raw"));
+    $("fPcap").classList.toggle("hidden", !(isRP && rawMode === "pcap"));
+    $("rpHexBtn").classList.toggle("active", rawMode === "raw");
+    $("rpPcapBtn").classList.toggle("active", rawMode === "pcap");
+
+    $("fCount").classList.toggle("hidden", isRP && rawMode === "pcap");
+    $("advDrawer").classList.toggle("hidden", isRP && rawMode === "pcap");
+    $("fDa").classList.toggle("hidden", isB || isRP);
+    $("fBssid").classList.toggle("hidden", isP || isRP);
+  }
+
+  async function refreshStatus(quiet) {
+    if (!quiet) setBusy(true);
+    const res = await execRoot(sq(NEXMODE) + " status --json");
+    if (!quiet) setBusy(false);
+    if (res.errno !== 0) {
+      $("heroCard").className = "card hero state-err";
+      $("heroTitle").textContent = "Status Error";
+      $("heroSub").textContent = res.stderr || ("exit " + res.errno);
+      if (!quiet) logOut("nexmode status --json", res, true);
+      return;
+    }
+    try {
+      renderState(JSON.parse(res.stdout.trim()));
+    } catch (e) {
+      $("heroCard").className = "card hero state-err";
+      $("heroTitle").textContent = "Parse Error";
+      $("heroSub").textContent = String(e);
+    }
+  }
+
+  async function runModeAction(act, ch) {
+    const t = I18N[lang];
+    const t0 = Date.now();
+    const pri = $("btnPrimary");
+    const hero = $("heroCard");
+    const steps = [];
+
+    if (act === "on") {
+      steps.push({ pct: 25, label: t.stWifiOff, cmd: sq(NEXMODE) + " step_wifi_off", show: "nexmode step_wifi_off" });
+      steps.push({ pct: 60, label: t.stReload, cmd: sq(NEXMODE) + " step_reload", show: "nexmode step_reload" });
+      steps.push({ pct: 88, label: t.stBringup(ch), cmd: sq(NEXMODE) + " step_bringup " + sq(ch), show: "nexmode step_bringup " + ch });
+    } else if (act === "off") {
+      const needReload = Boolean(lastState && lastState.wlan0_up);
+      if (needReload) {
+        steps.push({ pct: 40, label: t.stResetFw, cmd: sq(NEXMODE) + " step_reload", show: "nexmode step_reload" });
+        steps.push({ pct: 82, label: t.stWifiOn(2, 2), cmd: sq(NEXMODE) + " step_wifi_on", show: "nexmode step_wifi_on" });
+      } else {
+        steps.push({ pct: 75, label: t.stWifiOn(1, 1), cmd: sq(NEXMODE) + " step_wifi_on", show: "nexmode step_wifi_on" });
+      }
+    } else {
+      steps.push({ pct: 55, label: t.stTune(ch), cmd: sq(NEXMODE) + " channel " + sq(ch), show: "nexmode channel " + ch });
+    }
+
+    setBusy(true, "modeMsg", "");
+    hero.className = "card hero state-busy";
+    $("heroTitle").textContent = act === "off" ? t.busyTitleOff : (act === "channel" ? t.busyTitleTune(ch) : t.busyTitleOn);
+    $("progWrap").classList.remove("hidden");
+
+    const logs = [];
+    let failedRes = null;
+    for (const s of steps) {
+      $("heroSub").textContent = s.label;
+      $("progFill").style.width = s.pct + "%";
+      startStepTimer(pri, s.label);
+      const res = await execRoot(s.cmd);
+      const chunk = ["$ " + s.show];
+      if (res.stdout) chunk.push(res.stdout.trimEnd());
+      if (res.stderr) chunk.push("[stderr] " + res.stderr.trimEnd());
+      chunk.push("[exit " + res.errno + "]");
+      logs.push(chunk.join("\n"));
+      if (res.errno !== 0) {
+        failedRes = res;
+        break;
+      }
+    }
+
+    stopStepTimer();
+    $("termOut").textContent = logs.join("\n\n");
+    if (!failedRes) {
+      $("progFill").style.width = "100%";
+      const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
+      await refreshStatus(true);
+      setBusy(false);
+      const okText = act === "off" ? t.okExit(elapsed) : (act === "channel" ? t.okTune(ch, elapsed) : t.okEnter(ch, elapsed));
+      setMsg("modeMsg", "✓ " + okText, act === "off" ? "ok" : "tx");
+      showToast(okText);
+    } else {
+      $("sysDrawer").open = true;
+      await refreshStatus(true);
+      setBusy(false);
+      setMsg("modeMsg", t.failOp, "err");
+      showToast("Failed (exit " + failedRes.errno + ")");
+    }
+  }
+
+  function onChannelSelected(ch) {
+    const num = parseInt(ch, 10);
+    if (!num) return;
+    syncChannelUi(num);
+    if (lastState && lastState.mode === "injection") {
+      runModeAction("channel", num);
+    } else if (lastState && $("btnPrimary").dataset.act === "on") {
+      $("btnPrimary").textContent = I18N[lang].btnEnterTx(num);
+    }
+  }
+
+  $("langBtn").onclick = () => { lang = lang === "zh" ? "en" : "zh"; applyLang(); };
+  $("refreshBtn").onclick = () => refreshStatus(false);
+
+  document.querySelectorAll("#chChips button").forEach((b) => {
+    b.onclick = () => onChannelSelected(b.dataset.ch);
+  });
+  $("modeChannel").onchange = (e) => onChannelSelected(e.target.value);
+
+  $("btnPrimary").onclick = () => runModeAction($("btnPrimary").dataset.act || "on", selectedCh);
+  $("btnSecondary").onclick = () => runModeAction("off", selectedCh);
+
+  document.querySelectorAll("#txTabs button").forEach((b) => {
+    b.onclick = () => { curTab = b.dataset.tab; updateTabFields(); };
+  });
+  $("rpHexBtn").onclick = () => { rawMode = "raw"; updateTabFields(); };
+  $("rpPcapBtn").onclick = () => { rawMode = "pcap"; updateTabFields(); };
+
+  document.querySelectorAll("#cntChips button").forEach((b) => {
+    b.onclick = () => {
+      $("txCount").value = b.dataset.cnt;
+      document.querySelectorAll("#cntChips button").forEach((x) => x.classList.toggle("active", x === b));
+    };
+  });
+  $("txCount").oninput = () => {
+    const v = $("txCount").value.trim();
+    document.querySelectorAll("#cntChips button").forEach((x) => x.classList.toggle("active", x.dataset.cnt === v));
+  };
+
+  const validMac = (s) => /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(s.trim()) || /^[0-9a-fA-F]{12}$/.test(s.trim());
+
+  $("btnSend").onclick = async () => {
+    const t = I18N[lang];
+    const ch = (lastState && lastState.wlc && lastState.wlc.channel) ? lastState.wlc.channel : selectedCh;
+    const freq = chToFreq(ch);
+    if (!freq) return showToast("Unsupported channel " + ch);
+
+    const sub = curTab === "rawpcap" ? rawMode : curTab;
+    const count = parseInt($("txCount").value, 10) || 1;
+    const delay = $("txDelay").value.trim() || "0.2";
+    const rate = $("txRate").value.trim();
+    const args = [sub, "--freq", String(freq)];
+    if (rate !== "") args.push("--rate", rate);
+
+    if (sub === "pcap") {
+      const p = $("txPcap").value.trim();
+      if (!p) return showToast("PCAP path required");
+      args.push("--delay", delay, p);
+    } else if (sub === "raw") {
+      const raw = $("txRaw").value.trim();
+      if (!raw) return showToast("Hex frame required");
+      args.push("--count", String(count), "--delay", delay, "--frame", raw);
+    } else {
+      const sa = $("txSa").value.trim();
+      const da = $("txDa").value.trim();
+      const bssid = $("txBssid").value.trim();
+      if (!validMac(sa)) return showToast("Invalid SA MAC");
+      if (sub !== "beacon" && !validMac(da)) return showToast("Invalid DA MAC");
+      if (sub !== "probe" && !validMac(bssid)) return showToast("Invalid BSSID");
+
+      args.push("--sa", sa);
+      if (sub !== "beacon") args.push("--da", da);
+      if (sub !== "probe") args.push("--bssid", bssid);
+      if (sub === "probe" || sub === "beacon") args.push("--ssid", $("txSsid").value);
+      if (sub === "beacon") args.push("--channel", String(ch));
+      if (sub === "data") {
+        if ($("txToDs").checked) args.push("--to-ds");
+        if ($("txFromDs").checked) args.push("--from-ds");
+      }
+      args.push("--count", String(count), "--delay", delay);
+    }
+
+    setBusy(true, "txMsg", t.busySend);
+    startStepTimer($("btnSend"), t.busySend);
+    const res = await execRoot(sq(NEXMODE) + " run " + args.map(sq).join(" "));
+    setBusy(false);
+    $("btnSend").textContent = t.btnSend;
+    logOut("nexinject " + args.join(" "), res, true);
+    if (res.errno === 0) {
+      const lastLine = (res.stdout || "").trim().split("\n").pop() || t.okSend;
+      setMsg("txMsg", "✓ " + lastLine, "ok");
+      showToast(t.okSend);
+    } else {
+      setMsg("txMsg", t.failOp, "err");
+      showToast("Send failed (exit " + res.errno + ")");
+    }
+  };
+
+  $("btnConsole").onclick = async () => {
+    $("sysDrawer").open = true;
+    setBusy(true);
+    const res = await execRoot(sq(NEXMODE) + " console 20");
+    setBusy(false);
+    logOut("nexmode console 20", res, false);
+  };
+
+  $("btnBootlog").onclick = async () => {
+    $("sysDrawer").open = true;
+    setBusy(true);
+    const res = await execRoot(sq(NEXMODE) + " bootlog");
+    setBusy(false);
+    logOut("nexmode bootlog", res, false);
+  };
+
+  $("btnClear").onclick = () => { $("termOut").textContent = "Ready."; };
+
+  if (!window.ksu) $("bridgeWarn").classList.remove("hidden");
+  applyLang();
+  updateTabFields();
+  refreshStatus(false);
+})();
+</script>
+</body>
+</html>

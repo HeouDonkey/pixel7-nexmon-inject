@@ -1,0 +1,432 @@
+#!/system/bin/sh
+# nexmode - switch the Pixel 7 Pro (BCM4389, fw 20.101.91) between normal
+# Android Wi-Fi and Nexmon injection mode using the native ARM64 nexinject binary.
+#
+#   nexmode status [--json]        firmware, mount, Wi-Fi, wlan0 and wlc state
+#   nexmode on [channel]           Android Wi-Fi off, monitor-capable image, wlc up, radiotap0 up (default 6)
+#                                  (TX-capable monitor mode: inject through nexmode run / radiotap0;
+#                                   radiotap capture is not available on 20.101.91 yet)
+#   nexmode channel <channel>      switch TX channel immediately (or enter TX mode)
+#   nexmode off                    radiotap0 down, daily image back, restore Android Wi-Fi
+#   nexmode toggle [channel]       toggle between injection mode and Android Wi-Fi
+#   nexmode run <nexinject args>   pass arguments directly to nexinject
+#   nexmode console [lines]        show nexmon firmware console lines (default 15)
+#   nexmode bootlog                print /data/local/tmp/nexmon-bcm4389-boot.log
+#   nexmode help
+
+SELF=$(readlink -f "$0" 2>/dev/null || echo "$0")
+MODDIR=${SELF%/bin/nexmode}
+[ -x "$MODDIR/bin/nexinject" ] || MODDIR=/data/adb/modules/nexmon-bcm4389
+NEXINJECT="$MODDIR/bin/nexinject"
+FW_ENV="$MODDIR/fw/fw.env"
+
+INFO=/sys/module/bcmdhd4389/parameters/info_string
+FWFILE=/vendor/firmware/fw_bcmdhd.bin
+ACCEL=/sys/wifi/wl_accel_force_reg_on
+BOOTLOG=/data/local/tmp/nexmon-bcm4389-boot.log
+
+STOCK_SHA=3a6dbf5a726304f83e154ff1b265a06c77d669506eb5c784fd864f10bdda6533
+PATCHED_SHA=""
+MONITOR_SHA=""
+[ -f "$FW_ENV" ] && . "$FW_ENV"
+STAGE_DIR=/dev/.nexmon_fw
+STAGE="$STAGE_DIR/fw_bcmdhd.bin"
+STAGE_MON="$STAGE_DIR/fw_bcmdhd_mon.bin"
+RADIOTAP=radiotap0
+if [ -z "$PATCHED_SHA" ] && [ -f "$MODDIR/fw/fw_bcmdhd.bin" ]; then
+  PATCHED_SHA=$(sha256sum "$MODDIR/fw/fw_bcmdhd.bin" 2>/dev/null | cut -c1-64)
+fi
+
+export PATH=/system/bin:/system/xbin:/vendor/bin:$PATH
+
+die() { echo "nexmode: $*" >&2; exit 1; }
+json_esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+fw_line() { grep Firmware "$INFO" 2>/dev/null | sed 's/^ *//'; }
+fw_ok() { grep -q '20\.101\.91' "$INFO" 2>/dev/null && grep -q 'nexmon.org' "$INFO" 2>/dev/null; }
+fw_file_patched() {
+  [ -n "$PATCHED_SHA" ] && [ "$(sha256sum "$FWFILE" 2>/dev/null | cut -c1-64)" = "$PATCHED_SHA" ]
+}
+fw_is_monitor() { fw_line | grep -q ' monitor)'; }
+radiotap_up() { ip link show "$RADIOTAP" 2>/dev/null | head -1 | grep -qE '(^|<|,)UP(,|>)'; }
+
+# Which image sits in the staged tmpfs file behind the read-only bind mount.
+image_kind() {
+  [ -f "$STAGE" ] || { echo "none"; return 0; }
+  S=$(sha256sum "$STAGE" 2>/dev/null | cut -c1-64)
+  [ "$S" = "$MONITOR_SHA" ] && { echo "monitor"; return 0; }
+  [ "$S" = "$PATCHED_SHA" ] && { echo "daily"; return 0; }
+  echo "other"
+}
+
+stage_image() {   # stage_image <src> <expected sha>
+  [ -f "$1" ] || return 1
+  cp "$1" "$STAGE.new" 2>/dev/null || return 1
+  chown 0:0 "$STAGE.new"; chmod 0644 "$STAGE.new"
+  chcon u:object_r:vendor_fw_file:s0 "$STAGE.new" 2>/dev/null
+  GOT=$(sha256sum "$STAGE.new" | cut -c1-64)
+  [ "$GOT" = "$2" ] || { rm -f "$STAGE.new"; return 1; }
+  mv -f "$STAGE.new" "$STAGE" && return 0
+  rm -f "$STAGE.new"; return 1
+}
+
+# `nexmode on` runs on the monitor-capable image (daily image + "monitor " in cap) when the module
+# provides it; the daily image never advertises monitor so normal Wi-Fi keeps Runtime PM/scans.
+use_monitor_image() {
+  [ -f "$STAGE_MON" ] && [ -n "$MONITOR_SHA" ] || { echo "nexmode: monitor image not staged, using the daily image (injection only)"; return 0; }
+  [ "$(image_kind)" = "monitor" ] && return 0
+  ip link set "$RADIOTAP" down 2>/dev/null
+  stage_image "$STAGE_MON" "$MONITOR_SHA" || die "could not stage the monitor image in $STAGE"
+  echo "nexmode: monitor-capable image staged."
+}
+
+use_daily_image() {
+  [ -n "$PATCHED_SHA" ] || return 0
+  [ "$(image_kind)" = "daily" ] && return 0
+  ip link set "$RADIOTAP" down 2>/dev/null
+  stage_image "$MODDIR/fw/fw_bcmdhd.bin" "$PATCHED_SHA" || die "could not restore the daily image in $STAGE"
+  echo "nexmode: daily image staged."
+}
+require_fw() {
+  fw_ok || die "Nexmon firmware is not active ($(fw_line)); enable nexmon-bcm4389 and reboot."
+}
+require_nexinject() {
+  [ -x "$NEXINJECT" ] || die "nexinject binary missing at $NEXINJECT"
+}
+
+valid_channel() {
+  case "$1" in ''|*[!0-9]*) return 1;; esac
+  [ "$1" -ge 1 ] && [ "$1" -le 13 ] && return 0
+  [ "$1" -ge 36 ] && [ "$1" -le 165 ] && return 0
+  return 1
+}
+
+wifi_state() { cmd wifi status 2>/dev/null | head -3 | grep -oE '^Wifi is [a-z]+' | head -1; }
+wlan_up() { ip link show wlan0 2>/dev/null | head -1 | grep -qE '(^|<|,)UP(,|>)'; }
+gateway() { ip route show table all dev wlan0 2>/dev/null | grep -m1 '^default' | awk '{print $3}'; }
+
+wifi_ssid() {
+  cmd wifi status 2>/dev/null | head -8 | sed -n 's/.*Wifi is connected to "\([^"]*\)".*/\1/p' | head -1
+}
+
+wifi_ip() {
+  IP=$(ip -4 -o addr show dev wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
+  if [ -z "$IP" ]; then
+    IP=$(cmd wifi status 2>/dev/null | head -12 | sed -n 's/.*IP: \/\([0-9.]*\).*/\1/p' | head -1)
+  fi
+  echo "$IP"
+}
+
+ping_gw() {
+  G=$(gateway)
+  [ -n "$G" ] || { echo "gateway ping: no default route via wlan0"; return 0; }
+  OUT=$(ping -I wlan0 -c 3 -W 3 "$G" 2>&1)
+  STAT=$(echo "$OUT" | grep -E 'packets transmitted' | head -1)
+  if [ -n "$STAT" ]; then
+    echo "gateway ping $G: $STAT"
+  else
+    echo "gateway ping $G: no response (ICMP may be blocked by AP)"
+  fi
+  return 0
+}
+
+wait_disabled() {
+  i=0
+  while [ $i -lt "$1" ]; do
+    wifi_state | grep -q disabled && return 0
+    sleep 1; i=$((i + 1))
+  done
+  return 1
+}
+
+wait_connected() {
+  i=0
+  while [ $i -lt "$1" ]; do
+    if cmd wifi status 2>/dev/null | head -12 | grep -q 'Supplicant state: COMPLETED' && \
+       ip -4 addr show wlan0 2>/dev/null | grep -q 'inet '; then
+      sleep 2
+      return 0
+    fi
+    sleep 1; i=$((i + 1))
+  done
+  return 1
+}
+
+# Power-cycle the dongle so dhd_open downloads the firmware again (wl_accel_force_reg_on=1
+# forces wifi_off + wifi_on instead of a plain bus resume). The driver resets the flag.
+reload_firmware() {
+  echo 1 > "$ACCEL"
+  if wlan_up; then
+    ip link set wlan0 down 2>/dev/null
+    sleep 2
+  fi
+  ip link set wlan0 up 2>/dev/null
+  i=0
+  while [ $i -lt 15 ]; do
+    fw_ok && break
+    sleep 1; i=$((i + 1))
+  done
+  sleep 1
+  echo 0 > "$ACCEL"
+}
+
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; }
+
+cmd_status_json() {
+  FW_STR=$(fw_line)
+  FW_ACTIVE=false
+  fw_ok && FW_ACTIVE=true
+
+  FW_SHA=$(sha256sum "$FWFILE" 2>/dev/null | cut -c1-64)
+  if [ -n "$PATCHED_SHA" ] && [ "$FW_SHA" = "$PATCHED_SHA" ]; then
+    FW_STATE="patched"
+  elif [ "$FW_SHA" = "$STOCK_SHA" ]; then
+    FW_STATE="stock"
+  else
+    FW_STATE="other"
+  fi
+
+  MOUNTED=false
+  grep -qF " $FWFILE " /proc/mounts 2>/dev/null && MOUNTED=true
+
+  WIFI_EN=false
+  wifi_state | grep -q enabled && WIFI_EN=true
+  SSID=$(wifi_ssid)
+  IP=$(wifi_ip)
+
+  WLAN_UP=false
+  wlan_up && WLAN_UP=true
+
+  WLC_JSON="null"
+  if [ "$WLAN_UP" = "true" ] && [ -x "$NEXINJECT" ]; then
+    RAW_WLC=$("$NEXINJECT" --json info 2>/dev/null)
+    case "$RAW_WLC" in
+      \{*\}) WLC_JSON="$RAW_WLC" ;;
+    esac
+  fi
+
+  MODE="idle"
+  if [ "$WIFI_EN" = "true" ]; then
+    MODE="wifi"
+  elif [ "$WLAN_UP" = "true" ]; then
+    case "$WLC_JSON" in
+      *'"pub_up":1'*) MODE="injection"; fw_is_monitor && MODE="monitor_tx" ;;
+    esac
+  fi
+
+  if [ -n "$SSID" ]; then
+    SSID_JSON="\"$(json_esc "$SSID")\""
+  else
+    SSID_JSON="null"
+  fi
+  if [ -n "$IP" ]; then
+    IP_JSON="\"$(json_esc "$IP")\""
+  else
+    IP_JSON="null"
+  fi
+
+  printf '{"fw_active":%s,"fw_version":"%s","fw_file_state":"%s","fw_file_sha":"%s","mounted":%s,"wifi_enabled":%s,"wifi_ssid":%s,"wifi_ip":%s,"wlan0_up":%s,"mode":"%s","wlc":%s}\n' \
+    "$FW_ACTIVE" "$(json_esc "$FW_STR")" "$FW_STATE" "$FW_SHA" "$MOUNTED" \
+    "$WIFI_EN" "$SSID_JSON" "$IP_JSON" "$WLAN_UP" "$MODE" "$WLC_JSON"
+}
+
+cmd_status() {
+  if [ "${1:-}" = "--json" ]; then
+    cmd_status_json
+    return 0
+  fi
+  echo "firmware:     $(fw_line)"
+  S=$(sha256sum "$FWFILE" 2>/dev/null | cut -c1-64)
+  if [ -n "$PATCHED_SHA" ] && [ "$S" = "$PATCHED_SHA" ]; then
+    echo "fw file:      $FWFILE = patched Nexmon image ($S)"
+  elif [ "$S" = "$STOCK_SHA" ]; then
+    echo "fw file:      $FWFILE = stock image (module not active)"
+  else
+    echo "fw file:      $FWFILE sha256 $S (neither stock nor the module's image)"
+  fi
+  if grep -qF " $FWFILE " /proc/mounts; then
+    grep -F " $FWFILE " /proc/mounts | sed 's/^/mount:        /'
+  else
+    echo "mount:        $FWFILE is not a mount point"
+  fi
+  SSID=$(wifi_ssid)
+  IP=$(wifi_ip)
+  case "$(image_kind)" in
+    daily) echo "staged image: daily (no monitor cap) $STAGE" ;;
+    monitor) echo "staged image: monitor-capable $STAGE" ;;
+    none) echo "staged image: none (no tmpfs staging)" ;;
+    *) echo "staged image: unknown sha in $STAGE" ;;
+  esac
+  fw_is_monitor && echo "fw cap:       monitor (radiotap0 $(radiotap_up && echo up || echo down))"
+  echo "android wifi: $(wifi_state) ssid=${SSID:-none} ip=${IP:-none}"
+  echo "wlan0:        $(ip link show wlan0 2>/dev/null | head -1 | sed 's/^[0-9]*: //')"
+  if wlan_up && [ -x "$NEXINJECT" ]; then
+    echo "wlc:          $("$NEXINJECT" info 2>&1 | tr '\n' ' ')"
+  fi
+}
+
+step_wifi_off() {
+  if ! wifi_state | grep -q disabled; then
+    echo "nexmode: disabling Android Wi-Fi..."
+    svc wifi disable
+    wait_disabled 30 || die "Android Wi-Fi did not report disabled within 30s"
+  fi
+  i=0
+  while [ $i -lt 10 ] && wlan_up; do sleep 1; i=$((i + 1)); done
+  sleep 1
+}
+
+step_reload() {
+  if ! fw_ok; then
+    if [ -z "$(fw_line)" ] && fw_file_patched; then
+      echo "nexmode: loading bind-mounted patched firmware..."
+    else
+      require_fw
+    fi
+  fi
+  echo "nexmode: reloading firmware..."
+  reload_firmware
+  require_fw
+}
+
+# Reload whenever the staged image differs from the running one (daily <-> monitor).
+step_reload_image() {
+  KIND=$(image_kind)
+  if [ "$KIND" = "monitor" ] && ! fw_is_monitor && wlan_up; then
+    echo "nexmode: switching to the monitor-capable image..."
+    reload_firmware
+  elif [ "$KIND" != "monitor" ] && fw_is_monitor; then
+    echo "nexmode: switching back to the daily image..."
+    reload_firmware
+  fi
+  fw_ok || step_reload
+}
+
+step_bringup() {
+  CH=${1:-6}
+  valid_channel "$CH" || die "unsupported channel '$CH' (use 1..13 or 36..165)"
+  require_nexinject
+  # mpc=0 is refused (BCME_UNSUPPORTED) while monitor mode is on; WLC_UP + chanspec still apply
+  "$NEXINJECT" bringup --channel "$CH"
+  "$NEXINJECT" info 2>/dev/null | grep -q 'pub_up=1 hw_up=1' || die "nexinject bringup failed (wlc not up)"
+  echo "nexmode: injection mode active on channel $CH."
+}
+
+step_radiotap_up() {
+  [ -x "$NEXINJECT" ] || return 0
+  if fw_is_monitor; then
+    ip link set "$RADIOTAP" up 2>/dev/null || { echo "nexmode: could not bring $RADIOTAP up (monitor mode)"; return 0; }
+    if radiotap_up; then
+      echo "nexmode: $RADIOTAP is up (TX-capable monitor mode on the monitor image)."
+    fi
+  else
+    echo "nexmode: daily image active, $RADIOTAP stays down (no monitor capability)."
+  fi
+}
+
+step_wifi_on() {
+  svc wifi enable
+  if wait_connected 25; then
+    echo "nexmode: Android Wi-Fi reconnected."
+    cmd_status
+    ping_gw
+  else
+    echo "nexmode: Android Wi-Fi enabled (no AP connected within 25s)."
+    cmd_status
+  fi
+}
+
+cmd_on() {
+  CH=${1:-6}
+  valid_channel "$CH" || die "unsupported channel '$CH' (use 1..13 or 36..165)"
+  require_nexinject
+  step_wifi_off
+  use_monitor_image
+  if ! wlan_up; then
+    echo "nexmode: loading the staged image..."
+    reload_firmware
+    require_fw
+  else
+    step_reload_image
+  fi
+  step_bringup "$CH"
+  step_radiotap_up
+}
+
+cmd_off() {
+  ip link set "$RADIOTAP" down 2>/dev/null
+  if wifi_state | grep -q enabled; then
+    use_daily_image
+    echo "nexmode: Android Wi-Fi is already enabled."
+    cmd_status
+    return 0
+  fi
+  use_daily_image
+  if wlan_up; then
+    echo "nexmode: reloading pristine firmware instance, then enabling Android Wi-Fi..."
+    step_reload
+  else
+    echo "nexmode: enabling Android Wi-Fi..."
+  fi
+  step_wifi_on
+}
+
+cmd_toggle() {
+  CH=${1:-6}
+  if ! wifi_state | grep -q enabled && wlan_up && [ -x "$NEXINJECT" ]; then
+    WLC_JSON=$("$NEXINJECT" --json info 2>/dev/null)
+    case "$WLC_JSON" in
+      *'"pub_up":1'*)
+        cmd_off
+        return $?
+        ;;
+    esac
+  fi
+  cmd_on "$CH"
+}
+
+cmd_channel() {
+  CH=${1:-}
+  valid_channel "$CH" || die "unsupported channel '$CH' (use 1..13 or 36..165)"
+  require_nexinject
+  if ! wifi_state | grep -q enabled && wlan_up && fw_ok; then
+    "$NEXINJECT" bringup --channel "$CH" || die "nexinject bringup failed"
+    echo "nexmode: tuned to channel $CH."
+  else
+    cmd_on "$CH"
+  fi
+}
+
+cmd_run() {
+  [ $# -gt 0 ] || die "usage: nexmode run <nexinject args>"
+  require_fw
+  require_nexinject
+  exec "$NEXINJECT" "$@"
+}
+
+cmd_console() {
+  require_fw
+  require_nexinject
+  exec "$NEXINJECT" console --lines "${1:-15}"
+}
+
+cmd_bootlog() {
+  cat "$BOOTLOG" 2>/dev/null || echo "(no boot log at $BOOTLOG)"
+}
+
+case "${1:-}" in
+  status) shift; cmd_status "$@" ;;
+  on) shift; cmd_on "$@" ;;
+  channel) shift; cmd_channel "$@" ;;
+  off) cmd_off ;;
+  toggle) shift; cmd_toggle "$@" ;;
+  step_wifi_off) step_wifi_off ;;
+  step_reload) step_reload ;;
+  step_radiotap_up) step_radiotap_up ;;
+  step_bringup) shift; step_bringup "$@" ;;
+  step_wifi_on) step_wifi_on ;;
+  run) shift; cmd_run "$@" ;;
+  console) shift; cmd_console "$@" ;;
+  bootlog) cmd_bootlog ;;
+  help|-h|--help|"") usage ;;
+  *) usage; exit 1 ;;
+esac

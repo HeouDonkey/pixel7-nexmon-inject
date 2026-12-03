@@ -1,0 +1,80 @@
+diff --git i/patches/common/wrapper.c w/patches/common/wrapper.c
+index 402cf2a2..24db3af8 100644
+--- i/patches/common/wrapper.c
++++ w/patches/common/wrapper.c
+@@ -736,7 +736,11 @@ AT(CHIP_VER_BCM43430a1, FW_VER_7_45_41_26_r640327, 0x1C1C8)
+ AT(CHIP_VER_BCM43430a1, FW_VER_7_45_41_46, 0x1C414)
+ AT(CHIP_VER_BCM4375b1, FW_VER_ALL, 0xA5394)
+ AT(CHIP_VER_BCM4366c0, FW_VER_ALL, 0x43A78)
+-AT(CHIP_VER_BCM4389c1, FW_VER_ALL, 0xE1978)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_101_36_2, 0xE1978)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_82_42_r985250_sta, 0xE1978)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_101_57_r1035009, 0xE1978)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_80_87_3_r1050079_sta, 0xE1978)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710, 0x29D8E4)
+ AT(CHIP_VER_BCM4398d0, FW_VER_ALL, 0x154130)
+ void
+ wlc_bmac_suspend_mac_and_wait(void *wlc_hw)
+@@ -913,6 +917,7 @@ AT(CHIP_VER_BCM43455c0, FW_VER_ALL, 0x31CE8)
+ AT(CHIP_VER_BCM43436b0, FW_VER_9_88_4_65, 0xbd4c)
+ AT(CHIP_VER_BCM4366c0, FW_VER_10_10_122_20, 0x230F54)
+ AT(CHIP_VER_BCM4375b1, FW_VER_18_41_113_sta, 0x1D9DA0)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710, 0xA66B0)
+ int
+ wlc_sendctl(void *wlc, void *p, void *qi, void *scb, unsigned int fifo, unsigned int rate_override, char enq_only)
+ RETURN_DUMMY
+@@ -1355,6 +1360,7 @@ AT(CHIP_VER_BCM4389c1, FW_VER_20_101_36_2, 0x283984)
+ AT(CHIP_VER_BCM4389c1, FW_VER_20_82_42_r985250_sta, 0x27CB30)
+ AT(CHIP_VER_BCM4389c1, FW_VER_20_80_87_3_r1050079_sta, 0x26BBF4)
+ AT(CHIP_VER_BCM4389c1, FW_VER_20_101_57_r1035009, 0x283B34)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710, 0x284AE4)
+ AT(CHIP_VER_BCM4398d0, FW_VER_24_671_6_9_r1031525, 0x32385C)
+ AT(CHIP_VER_BCM4398d0, FW_VER_24_67101_26_10_r1048778, 0x324AE0)
+ AT(CHIP_VER_BCM4398d0, FW_VER_24_67103_33_1_r1056022, 0x3251E0)
+@@ -1373,6 +1379,21 @@ int
+ wlc_doioctl(void *ctx, uint cmd, void *arg, uint len, void *wlcif)
+ RETURN_DUMMY
+ 
++AT(CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710, 0x284CA0)
++int
++wlc_set_monitor(void *wlc, int val)
++RETURN_DUMMY
++
++AT(CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710, 0xA7558)
++int
++wlc_set_monitor_rom(void *wlc, int val)
++RETURN_DUMMY
++
++AT(CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710, 0xA041C)
++int
++wlc_radio_monitor_start(void *wlc)
++RETURN_DUMMY
++
+ AT(CHIP_VER_BCM4339, FW_VER_6_37_32_RC23_34_40_r581243, 0x19B25C)
+ int
+ wlc_iovar_change_handler(void *wlc, int a2, int cmd, char *a4, unsigned int a6, int a7, int a8, int a9, int wlcif)
+@@ -2132,7 +2153,11 @@ wlc_find_wlc_for_chanspec(void *wlc, uint16 chanspec)
+ RETURN_DUMMY
+ 
+ AT(CHIP_VER_BCM4375b1, FW_VER_18_41_113_sta, 0x1D2EAC)
+-AT(CHIP_VER_BCM4389c1, FW_VER_ALL, 0x1A0B40)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_101_36_2, 0x1A0B40)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_82_42_r985250_sta, 0x1A0B40)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_101_57_r1035009, 0x1A0B40)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_80_87_3_r1050079_sta, 0x1A0B40)
++AT(CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710, 0x273C94)
+ AT(CHIP_VER_BCM4398d0, FW_VER_ALL, 0x255B50)
+ AT(CHIP_VER_BCM4383a3, FW_VER_ALL, 0x5E26E0)
+ AT(CHIP_VER_BCM4378b1, FW_VER_ALL, 0x163040)
+diff --git i/patches/include/firmware_version.h w/patches/include/firmware_version.h
+index 2f517fd6..d53e215b 100644
+--- i/patches/include/firmware_version.h
++++ w/patches/include/firmware_version.h
+@@ -145,6 +145,7 @@
+ #define FW_VER_20_82_42_r985250_sta        811
+ #define FW_VER_20_101_57_r1035009          812
+ #define FW_VER_20_80_87_3_r1050079_sta     813
++#define FW_VER_20_101_91_r1098710          814
+ 
+ // for CHIP_VER_BCM43439a0
+ #define FW_VER_7_95_49_2271bb6             910

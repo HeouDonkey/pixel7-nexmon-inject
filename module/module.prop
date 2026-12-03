@@ -1,0 +1,6 @@
+id=nexmon-bcm4389
+name=Pixel 7 Pro Nexmon Injection (BCM4389)
+version=v2.0.0 (20.101.91)
+versionCode=200
+author=pixel7-nexmon-inject
+description=Native BCM4389 802.11 frame injection + TX-capable monitor mode (radiotap0, dual daily/monitor image swapped by nexmode on/off) with on-device diff patching, OTA guard, and offline WebUI.
