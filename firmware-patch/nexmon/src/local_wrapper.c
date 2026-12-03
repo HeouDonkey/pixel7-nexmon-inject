@@ -67,6 +67,21 @@ int
 phy_noise_avg_api(void *pi)
 RETURN_DUMMY
 
+AT(CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710, 0x2F8170)
+int
+phy_rssi_compute_rssi_api(void *pi, unsigned char *wrxh, void *rx_sig_out)
+RETURN_DUMMY
+
+AT(CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710, 0x3020BC)
+int
+nexmon_wlc_recv(struct wlc_info *wlc, struct sk_buff *p)
+RETURN_DUMMY
+
+AT(CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710, 0x2F6FB4)
+void *
+pciedev_fillup_haddr(void *unused, void *cxt, struct sk_buff *p, int alloc)
+RETURN_DUMMY
+
 AT(CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710, 0x2F42B0)
 unsigned int
 pkttotlen(void *osh, struct sk_buff *p)

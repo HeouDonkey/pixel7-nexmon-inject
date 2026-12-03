@@ -7,6 +7,7 @@
 #include <patcher.h>
 #include <local_wrapper.h>
 #include <bcmwifi_channels.h>
+#include <ieee80211_radiotap.h>
 
 /* Monitor RX on 20.101.91 release2.
  *
@@ -21,6 +22,8 @@
 /* __ramfnptr_wl_sendup_monitor: hand the radiotap frame to the dongle (monitor2: 0x281240). */
 int nexmon_wl_sendup_monitor(struct wl_info *wl, struct sk_buff *p);
 static int nexmon_dbg_tx = 0;
+static int nexmon_dbg_rx = 0;
+unsigned int nexmon_rx_tapped = 0, nexmon_rx_dropped = 0;
 /* __ramfnptr_wl_sendup_monitor: hand the radiotap frame to the dongle (monitor2: 0x281240). */
 int
 nexmon_wl_sendup_monitor(struct wl_info *wl, struct sk_buff *p)
@@ -37,12 +40,142 @@ nexmon_wl_sendup_monitor(struct wl_info *wl, struct sk_buff *p)
     return ret;
 }
 
+/* Monitor RX: wlc_bmac_recv() calls wlc_recv() from exactly one site (0x2fd150) with every
+ * received MPDU: p->data points at the 12-byte PHY prefix (tsf_l at +0), the d11rxhdr at +12
+ * (chanspec u16 at +0x24) and the 802.11 frame (no FCS) at +hwrxoff (80). The MPDU itself
+ * stays with wlc_recv(); a copy is sent to the host as radiotap + 802.11 through the regular
+ * D2H data path (pciedev_send -> dngl_sendpkt -> RX_COMPLETE) which needs a fresh lbuf with
+ * lbuf flags bit 7 (802.11 -> BCMPCIE_PKT_FLAGS_FRAME_802_11) and a host rx buffer attached
+ * by pciedev_fillup_haddr(). Pool-4 dma_rx() MPDUs must never be pushed, freed or re-posted
+ * from here (rte_heap trap). */
+#define NEX_RX_HWRXOFF        80
+#define NEX_RX_CHANSPEC_OFF   0x24
+#define NEX_RTAP_LEN          16
+#define NEX_RTAP_HEADROOM     64
+#define NEX_FRAME_MAX         2048
+#define NEX_LBUF_F_802_11     0x80
+#define NEX_LBUF_F_EVENT      (0x8 | 0x20 | 0x800)
 
-/* __ramfnptr_wlc_bmac_recv_monitor. Monitor RX (radiotap conversion of the captured MPDUs) is
- * not finished: the ROM wlc_monitor_fp/bcmwifi_monitor() pair writes its radiotap over the
- * 802.11 frame and freeing or re-posting the pool-4 host RX buffers from here ended in a dongle
- * trap and a host ITMON panic. Until that is solved, monitor mode is TX-only: MPDUs received
- * while wlc->monitor is set are handed to the normal wlc_bmac_recv(), which frees them properly. */
+static void
+nexmon_monitor_tap(struct wlc_info *wlc, struct sk_buff *p)
+{
+    struct hnd_dev *pdev = wlc->wl->dev->chained;
+    unsigned char *frame, *rt;
+    unsigned int framelen, cs, freq, chflags, rspec, rate, off, sig_out[2];
+    struct sk_buff *clone;
+    void *cxt;
+    int rssi;
+
+    if (!p)
+        return;
+    /* hw rx header (hwrxoff = 80) + the 2-byte PBPRES pad (rxstatus1 bit 3, the same
+     * (rxstatus1 >> 2) & 2 test wlc_recv() makes) + a 6-byte PPDU prefix; wlc_recv() takes the
+     * frame control from +6 after the same strip. */
+    off = NEX_RX_HWRXOFF + 6 + ((*(unsigned short *)((unsigned char *)p->data + 16) & 0x8) ? 2 : 0);
+    if (p->len <= off)
+        return;
+    framelen = p->len - off;
+    if (framelen < 10 || framelen > NEX_FRAME_MAX) {
+        nexmon_rx_dropped++;
+        return;
+    }
+    frame = (unsigned char *)p->data + off;
+    cs = *(unsigned short *)((unsigned char *)p->data + NEX_RX_CHANSPEC_OFF);
+    if (!(cs & 0xff))
+        cs = wlc->chanspec;
+    if ((cs & 0xc000) == 0xc000) {
+        freq = 5000 + 5 * (cs & 0xff);
+        chflags = 0x0100;                                   /* IEEE80211_RADIOTAP_CHANNEL_5GHZ */
+    } else {
+        freq = (cs & 0xff) == 14 ? 2484 : 2407 + 5 * (cs & 0xff);
+        chflags = 0x0080;                                   /* IEEE80211_RADIOTAP_CHANNEL_2GHZ */
+    }
+    rspec = _wlc_recv_compute_rspec(wlc, (unsigned char *)p->data + 12, 0);
+    rate = (rspec & 0x6000) ? 0 : (rspec & 0x7f);           /* 500 kHz units, unknown for HT/VHT */
+    chflags |= (rate == 2 || rate == 4 || rate == 0xb || rate == 0x16) ? 0x0020 : 0x0040; /* CCK : OFDM */
+    /* phy_rssi_compute_rssi_api(pi, wrxh, sig_out) stores the per-frame RSSI (dBm, s8) in
+     * wrxh[4] of the 12-byte PHY prefix at p->data; wlc_recv() recomputes it afterwards. */
+    sig_out[0] = sig_out[1] = 0;
+    phy_rssi_compute_rssi_api(wlc->pi, (unsigned char *)p->data, sig_out);
+    rssi = (int)(signed char)((unsigned char *)p->data)[4];
+
+    clone = hnd_pkt_get(wlc->osh, NEX_RTAP_HEADROOM + NEX_RTAP_LEN + framelen);
+    if (!clone) {
+        nexmon_rx_dropped++;
+        return;
+    }
+    clone->data += NEX_RTAP_HEADROOM;
+    clone->len = NEX_RTAP_LEN + framelen;
+    clone->flags = (clone->flags & ~NEX_LBUF_F_EVENT) | NEX_LBUF_F_802_11;
+    ((unsigned char *)clone)[0x16] = 0;                     /* dataOff */
+    ((unsigned char *)clone)[0x17] = ((unsigned char *)p)[0x17]; /* ifidx */
+    *(unsigned int *)((char *)clone + 0x18) = 0;            /* nextid / linkid: not an rx chain member */
+
+    /* FLAGS @8, RATE @9, CHANNEL (u16 freq, u16 flags) @10, DBM_ANTSIGNAL @14, ANTENNA @15.
+     * The MPDUs keep their 4-byte FCS; frames without a valid PHY RSSI omit the signal field. */
+    rt = (unsigned char *)clone->data;
+    rt[0] = 0;                                              /* radiotap version */
+    rt[1] = 0;
+    rt[2] = (unsigned char)(rssi ? NEX_RTAP_LEN : NEX_RTAP_LEN - 1);
+    rt[3] = 0;
+    *(unsigned int *)(rt + 4) = (1U << IEEE80211_RADIOTAP_FLAGS) | (1U << IEEE80211_RADIOTAP_RATE) |
+        (1U << IEEE80211_RADIOTAP_CHANNEL) | (1U << IEEE80211_RADIOTAP_ANTENNA) |
+        (rssi ? (1U << IEEE80211_RADIOTAP_DBM_ANTSIGNAL) : 0);
+    rt[8] = IEEE80211_RADIOTAP_F_FCS;
+    rt[9] = (unsigned char)rate;
+    *(unsigned short *)(rt + 10) = (unsigned short)freq;
+    *(unsigned short *)(rt + 12) = (unsigned short)chflags;
+    if (rssi) {
+        rt[14] = (unsigned char)(signed char)(rssi < -128 ? -128 : rssi);
+        rt[15] = 0;                                         /* antenna */
+    } else {
+        rt[14] = 0;                                         /* antenna */
+        clone->len--;
+    }
+    memcpy(rt + clone->len - framelen, frame, framelen);
+
+    /* pciedev cxt: softc[24] = dngl, dngl[0] = cxt (the object pciedev_send -> dngl_sendpkt
+     * -> pciedev_create_d2h_messages_tx uses). A fresh hnd_pkt_get() lbuf carries no host rx
+     * buffer bookkeeping (lbuf+0x14 rxcpl_id, +0x3c.. host address, flags bit 13); attach one
+     * with pciedev_fillup_haddr() exactly like the pktpool rxcplid callback does for RX MPDUs. */
+    cxt = *(void **)(*(void **)((char *)pdev->softc + 24));
+    if ((unsigned int)cxt < 0x200000 || (unsigned int)cxt >= 0x4a0000 ||
+        !*(void **)((char *)cxt + 0x184) || !*(void **)((char *)cxt + 0x150)) {
+        nexmon_rx_dropped++;
+        hnd_pkt_free(wlc->osh, clone, 0);
+        return;
+    }
+    if (*(unsigned short *)((char *)clone + 0x14) == 0)
+        pciedev_fillup_haddr(0, cxt, clone, 1);
+    if (!(clone->flags & 0x2000)) {
+        nexmon_rx_dropped++;
+        if (nexmon_dbg_rx++ < 4)
+            printf("nexmon monrx: no host rx buffer (cxt=%p flags=%#x)\n", cxt, clone->flags);
+        hnd_pkt_free(wlc->osh, clone, 0);
+        return;
+    }
+    nexmon_rx_tapped++;
+    if (nexmon_dbg_rx++ < 4)
+        printf("nexmon monrx wlc=%p cs=%#x freq=%u rssi=%d rate=%u len=%u clone=%p flags=%#x id=%u cxt=%p\n",
+               wlc, cs, freq, rssi, rate, framelen, clone, clone->flags,
+               *(unsigned short *)((char *)clone + 0x14), cxt);
+    nexmon_wl_sendup_monitor(wlc->wl, clone);
+}
+
+int
+nexmon_wlc_recv_hook(struct wlc_info *wlc, struct sk_buff *p)
+{
+    if (wlc->monitor)
+        nexmon_monitor_tap(wlc, p);
+    return nexmon_wlc_recv(wlc, p);
+}
+
+__attribute__((at(0x2FD150, "", CHIP_VER_BCM4389c1, FW_VER_20_101_91_r1098710)))
+BLPatch(nexmon_wlc_recv_hook, nexmon_wlc_recv_hook);
+
+/* __ramfnptr_wlc_bmac_recv_monitor. Pool-4 dma_rx() MPDUs keep their ownership in the stock
+ * wlc_bmac_recv()/wlc_recv() path (freeing them from here traps in rte_heap); the radiotap
+ * copy for the host is taken by the wlc_recv() tap above. */
 int
 nexmon_bmac_recv_monitor(struct wlc_hw_info *wlc_hw, unsigned int fifo, int bounded, unsigned int *pcount)
 {

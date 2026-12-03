@@ -745,8 +745,15 @@ static int cmd_bringup(struct dongle *d, int argc, char **argv, int json) {
     if (!json)
         printf("WLC_UP -> pub_up=%u\n", pub_up);
 
-    if (dongle_set_chanspec(d, channel) < 0)
-        return 1;
+    if (dongle_set_chanspec(d, channel) < 0) {
+        /* In monitor mode the dongle applies the chanspec but still answers BCME_UNSUPPORTED
+         * (mpc/rsdb bookkeeping); accept it when the read-back confirms the channel. */
+        uint16_t now = 0;
+        if (dongle_get_chanspec(d, &now) < 0 || (now & 0xff) != (uint16_t)channel)
+            return 1;
+        if (!json)
+            puts("chanspec set returned BCME_UNSUPPORTED but the channel changed");
+    }
     sleep_seconds(1.0);
 
     uint16_t cs = 0;
@@ -787,14 +794,16 @@ static int cmd_info(struct dongle *d, int argc, char **argv, int json) {
 
     if (json) {
         print_state_json(pub_up, cs, st);
-        printf("{\"hwrxoff\":%u,\"mon_2g\":%u,\"mon_5g\":%u,\"mon_info\":\"0x%08x\",\"bcmwifi\":\"0x%08x\"}\n",
-               st[8], st[6], st[7], st[10], st[11]);
+        printf("{\"hwrxoff\":%u,\"mon_2g\":%u,\"mon_5g\":%u,\"mon_info\":\"0x%08x\",\"bcmwifi\":\"0x%08x\","
+               "\"rx_tapped\":%u,\"rx_dropped\":%u}\n",
+               st[8], st[6], st[7], st[10], st[11], st[13], st[14]);
     } else {
         printf("pub_up=%u chanspec=0x%04x\n", pub_up, cs);
         printf("pub_up=%u hw_up=%u ioctl_wlc_chanspec=0x%04x 2g_hw_up=%d 5g_hw_up=%d\n",
                st[0], st[1], st[2], (int32_t)st[3], (int32_t)st[4]);
         printf("2g_chanspec=0x%04x mon=%u/%u hwrxoff=%u split=%u mon_info=0x%08x bcmwifi=0x%08x monitor_skb=0x%08x\n",
                st[5], st[6], st[7], st[8], st[9], st[10], st[11], st[12]);
+        printf("rx_tapped=%u rx_dropped=%u\n", st[13], st[14]);
     }
     return 0;
 }

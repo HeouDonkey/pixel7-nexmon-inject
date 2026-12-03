@@ -43,6 +43,7 @@
 #include <local_wrapper.h>
 
 extern int nexmon_inject(struct wlc_info *wlc, char *arg, int len);
+extern unsigned int nexmon_rx_tapped, nexmon_rx_dropped;
 
 /* Same command as patches/bcm4389c1/20_101_36_2/rom_extraction: arg[0..3] = start
  * address, returns len bytes of memory as seen by ARM data reads. */
@@ -83,6 +84,10 @@ wlc_doioctl_hook(struct wlc_info *wlc, int cmd, char *arg, int len, void *wlc_if
                     out[10] = (unsigned int)wlc->mon_info;
                     out[11] = (unsigned int)wlc->monitor_info;
                     out[12] = (unsigned int)wlc->monitor_skb;
+                }
+                if (len >= 15 * sizeof(uint32)) {
+                    out[13] = nexmon_rx_tapped;
+                    out[14] = nexmon_rx_dropped;
                 }
                 ret = IOCTL_SUCCESS;
             }
