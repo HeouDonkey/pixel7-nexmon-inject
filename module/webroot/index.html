@@ -447,7 +447,7 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
       busyTitleOn: "正在开启监控模式…",
       busyTitleTune: (ch) => "正在切换到信道 " + ch + "…",
       busyTitleOff: "正在恢复日常上网…",
-      stWifiOff: "[1/3] 正在关闭 Android Wi-Fi…",
+      stWifiOff: "[1/4] 正在关闭 Android Wi-Fi…",
       stReload: "[2/3] 正在重载补丁固件…",
       stMonImg: "[2/4] 正在切换到监控固件…",
       stBringup: (ch) => "[3/4] 正在唤醒射频锁定信道 " + ch + "…",
@@ -504,7 +504,7 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
       busyTitleOn: "Enabling Monitor Mode…",
       busyTitleTune: (ch) => "Tuning to Channel " + ch + "…",
       busyTitleOff: "Restoring Daily Wi-Fi…",
-      stWifiOff: "[1/3] Turning off Android Wi-Fi…",
+      stWifiOff: "[1/4] Turning off Android Wi-Fi…",
       stReload: "[2/3] Reloading patched firmware…",
       stMonImg: "[2/4] Switching to the monitor firmware…",
       stBringup: (ch) => "[3/4] Bringing up radio on Ch " + ch + "…",
@@ -706,12 +706,15 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
     $("vFw").textContent = standby ? "Standby (bind-mounted patched image)" : (st.fw_version || "--");
     $("vMount").textContent = (st.mounted ? "bind-mounted" : "not mounted") + " · " + st.fw_file_state + " (" + (st.fw_file_sha || "").slice(0, 12) + ")";
     $("vWlc").textContent = st.wlc
-      ? ("pub_up=" + st.wlc.pub_up + " hw_up=" + st.wlc.hw_up + " 2g=" + st.wlc.hw_up_2g + " 5g=" + st.wlc.hw_up_5g + " cs=" + st.wlc.chanspec)
+      ? ("pub_up=" + st.wlc.pub_up + " hw_up=" + st.wlc.hw_up + " 2g=" + st.wlc.hw_up_2g + " 5g=" + st.wlc.hw_up_5g + " cs=" + st.wlc.chanspec +
+         (typeof st.wlc.mon_2g === "number" ? (" mon=" + st.wlc.mon_2g + "/" + st.wlc.mon_5g) : "") +
+         (typeof st.wlc.rx_tapped === "number" ? (" rx_tapped=" + st.wlc.rx_tapped) : ""))
       : (st.wlan0_up ? "wlan0 UP (no WLC info)" : "wlan0 DOWN");
     $("vIf").textContent = "wifi=" + (st.wifi_enabled ? "ON" : "OFF") + " wlan0=" + (st.wlan0_up ? "UP" : "DOWN") +
       (st.wifi_ssid ? (" ssid=" + st.wifi_ssid) : "") + (st.wifi_ip ? (" ip=" + st.wifi_ip) : "");
     const rt = st.radiotap0 || {};
-    $("vRt").textContent = rt.up ? t.rtUp(rt.rx_packets || 0, rt.tx_packets || 0, rt.tx_bytes || 0, rt.tx_dropped || 0) : t.rtDown;
+    const rxCount = (st.wlc && typeof st.wlc.rx_tapped === "number") ? st.wlc.rx_tapped : (rt.rx_packets || 0);
+    $("vRt").textContent = rt.up ? t.rtUp(rxCount, rt.tx_packets || 0, rt.tx_bytes || 0, rt.tx_dropped || 0) : t.rtDown;
     $("vMontx").textContent = (st.montx === "loaded") ? t.montxOn : t.montxOff;
     $("vRelay").textContent = (st.relay === "running") ? t.relayOn(st.relay_pid || "?") : t.relayOff;
   }
@@ -784,14 +787,9 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
       steps.push({ pct: 78, label: t.stBringup(ch), cmd: sq(NEXMODE) + " step_bringup " + sq(ch), show: "nexmode step_bringup " + ch });
       steps.push({ pct: 94, label: t.stRtUp, cmd: sq(NEXMODE) + " step_radiotap_up", show: "nexmode step_radiotap_up" });
     } else if (act === "off") {
-      const needReload = Boolean(lastState && lastState.wlan0_up);
       steps.push({ pct: 25, label: t.stRtDown, cmd: sq(NEXMODE) + " step_radiotap_down", show: "nexmode step_radiotap_down" });
-      if (needReload) {
-        steps.push({ pct: 55, label: t.stDailyImg, cmd: sq(NEXMODE) + " step_daily_image", show: "nexmode step_daily_image" });
-        steps.push({ pct: 85, label: t.stWifiOn(3, 3), cmd: sq(NEXMODE) + " step_wifi_on", show: "nexmode step_wifi_on" });
-      } else {
-        steps.push({ pct: 75, label: t.stWifiOn(2, 3), cmd: sq(NEXMODE) + " step_wifi_on", show: "nexmode step_wifi_on" });
-      }
+      steps.push({ pct: 55, label: t.stDailyImg, cmd: sq(NEXMODE) + " step_daily_image", show: "nexmode step_daily_image" });
+      steps.push({ pct: 85, label: t.stWifiOn(3, 3), cmd: sq(NEXMODE) + " step_wifi_on", show: "nexmode step_wifi_on" });
     } else {
       steps.push({ pct: 55, label: t.stTune(ch), cmd: sq(NEXMODE) + " channel " + sq(ch), show: "nexmode channel " + ch });
     }
@@ -842,7 +840,7 @@ footer { text-align: center; font-size: 11px; color: var(--muted); padding: 2px 
     const num = parseInt(ch, 10);
     if (!num) return;
     syncChannelUi(num);
-    if (lastState && lastState.mode === "injection") {
+    if (lastState && (lastState.mode === "injection" || lastState.mode === "monitor")) {
       runModeAction("channel", num);
     } else if (lastState && $("btnPrimary").dataset.act === "on") {
       $("btnPrimary").textContent = I18N[lang].btnEnterTx(num);

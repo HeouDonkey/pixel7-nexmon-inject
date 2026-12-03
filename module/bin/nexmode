@@ -49,7 +49,10 @@ json_esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 fw_line() { grep Firmware "$INFO" 2>/dev/null | sed 's/^ *//'; }
 fw_ok() { grep -q '20\.101\.91' "$INFO" 2>/dev/null && grep -q 'nexmon.org' "$INFO" 2>/dev/null; }
 fw_file_patched() {
-  [ -n "$PATCHED_SHA" ] && [ "$(sha256sum "$FWFILE" 2>/dev/null | cut -c1-64)" = "$PATCHED_SHA" ]
+  S=$(sha256sum "$FWFILE" 2>/dev/null | cut -c1-64)
+  [ -n "$PATCHED_SHA" ] && [ "$S" = "$PATCHED_SHA" ] && return 0
+  [ -n "$MONITOR_SHA" ] && [ "$S" = "$MONITOR_SHA" ] && return 0
+  return 1
 }
 fw_is_monitor() { fw_line | grep -q ' monitor)'; }
 radiotap_up() { ip link show "$RADIOTAP" 2>/dev/null | head -1 | grep -qE '(^|<|,)UP(,|>)'; }
@@ -61,8 +64,9 @@ relay_running() {
 }
 # ip -s link: "RX: bytes packets ..." / "TX: bytes packets errors dropped ..." followed by the counters
 link_stat() {   # link_stat <rx|tx> <bytes|packets|dropped>
-  ip -s link show "$RADIOTAP" 2>/dev/null | awk -v k="$(echo "$1" | tr a-z A-Z)" -v f="$2" '
-    $1 == k ":" { getline; print $(f == "bytes" ? 1 : f == "packets" ? 2 : 4) }'
+  V=$(ip -s link show "$RADIOTAP" 2>/dev/null | awk -v k="$(echo "$1" | tr a-z A-Z)" -v f="$2" '
+    $1 == k ":" { getline; print $(f == "bytes" ? 1 : f == "packets" ? 2 : 4) }')
+  case "$V" in ''|*[!0-9]*) echo 0 ;; *) echo "$V" ;; esac
 }
 
 # nexmon_montx.ko is built against one exact kernel (CONFIG_MODVERSIONS, KCFI); the kernel only
@@ -236,7 +240,8 @@ cmd_status_json() {
   fw_ok && FW_ACTIVE=true
 
   FW_SHA=$(sha256sum "$FWFILE" 2>/dev/null | cut -c1-64)
-  if [ -n "$PATCHED_SHA" ] && [ "$FW_SHA" = "$PATCHED_SHA" ]; then
+  if { [ -n "$PATCHED_SHA" ] && [ "$FW_SHA" = "$PATCHED_SHA" ]; } || \
+     { [ -n "$MONITOR_SHA" ] && [ "$FW_SHA" = "$MONITOR_SHA" ]; }; then
     FW_STATE="patched"
   elif [ "$FW_SHA" = "$STOCK_SHA" ]; then
     FW_STATE="stock"
@@ -257,7 +262,7 @@ cmd_status_json() {
 
   WLC_JSON="null"
   if [ "$WLAN_UP" = "true" ] && [ -x "$NEXINJECT" ]; then
-    RAW_WLC=$("$NEXINJECT" --json info 2>/dev/null)
+    RAW_WLC=$("$NEXINJECT" --json info 2>/dev/null | head -n 1)
     case "$RAW_WLC" in
       \{*\}) WLC_JSON="$RAW_WLC" ;;
     esac
@@ -290,7 +295,10 @@ cmd_status_json() {
   fi
 
   RELAY_PID_JSON=null
-  relay_running && RELAY_PID_JSON=$(relay_pid)
+  if relay_running; then
+    P_VAL=$(relay_pid)
+    case "$P_VAL" in ''|*[!0-9]*) ;; *) RELAY_PID_JSON="$P_VAL" ;; esac
+  fi
   RT_JSON=$(printf "$RT_JSON" "$RT_UP" "$(link_stat rx packets)" "$(link_stat tx packets)" "$(link_stat tx bytes)" "$(link_stat tx dropped)")
   printf '{"fw_active":%s,"fw_version":"%s","fw_file_state":"%s","fw_file_sha":"%s","mounted":%s,"wifi_enabled":%s,"wifi_ssid":%s,"wifi_ip":%s,"wlan0_up":%s,"mode":"%s","wlc":%s,"radiotap0":%s,"montx":"%s","relay":"%s","relay_pid":%s}\n' \
     "$FW_ACTIVE" "$(json_esc "$FW_STR")" "$FW_STATE" "$FW_SHA" "$MOUNTED" \
@@ -306,6 +314,8 @@ cmd_status() {
   S=$(sha256sum "$FWFILE" 2>/dev/null | cut -c1-64)
   if [ -n "$PATCHED_SHA" ] && [ "$S" = "$PATCHED_SHA" ]; then
     echo "fw file:      $FWFILE = patched Nexmon image ($S)"
+  elif [ -n "$MONITOR_SHA" ] && [ "$S" = "$MONITOR_SHA" ]; then
+    echo "fw file:      $FWFILE = monitor-capable Nexmon image ($S)"
   elif [ "$S" = "$STOCK_SHA" ]; then
     echo "fw file:      $FWFILE = stock image (module not active)"
   else

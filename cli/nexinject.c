@@ -708,13 +708,17 @@ static void print_json_str(const char *s) {
 
 static int parse_int_strict(const char *s, int *out);
 
-static void print_state_json(uint32_t pub_up, uint16_t cs, const uint32_t st[5]) {
+static void print_state_json(uint32_t pub_up, uint16_t cs, const uint32_t st[16]) {
     uint32_t effective_pub = st[0] ? st[0] : pub_up;
     printf("{\"pub_up\":%u,\"hw_up\":%u,\"chanspec\":\"0x%04x\","
            "\"channel\":%u,\"band\":\"%s\","
-           "\"ioctl_wlc_chanspec\":\"0x%04x\",\"hw_up_2g\":%d,\"hw_up_5g\":%d}\n",
+           "\"ioctl_wlc_chanspec\":\"0x%04x\",\"hw_up_2g\":%d,\"hw_up_5g\":%d,"
+           "\"hwrxoff\":%u,\"mon_2g\":%u,\"mon_5g\":%u,"
+           "\"mon_info\":\"0x%08x\",\"bcmwifi\":\"0x%08x\","
+           "\"rx_tapped\":%u,\"rx_dropped\":%u}\n",
            effective_pub, st[1], cs, (unsigned)(cs & 0xffU), chanspec_band(cs),
-           st[2], (int32_t)st[3], (int32_t)st[4]);
+           st[2], (int32_t)st[3], (int32_t)st[4],
+           st[8], st[6], st[7], st[10], st[11], st[13], st[14]);
 }
 
 static int cmd_bringup(struct dongle *d, int argc, char **argv, int json) {
@@ -799,9 +803,6 @@ static int cmd_info(struct dongle *d, int argc, char **argv, int json) {
 
     if (json) {
         print_state_json(pub_up, cs, st);
-        printf("{\"hwrxoff\":%u,\"mon_2g\":%u,\"mon_5g\":%u,\"mon_info\":\"0x%08x\",\"bcmwifi\":\"0x%08x\","
-               "\"rx_tapped\":%u,\"rx_dropped\":%u}\n",
-               st[8], st[6], st[7], st[10], st[11], st[13], st[14]);
     } else {
         printf("pub_up=%u chanspec=0x%04x\n", pub_up, cs);
         printf("pub_up=%u hw_up=%u ioctl_wlc_chanspec=0x%04x 2g_hw_up=%d 5g_hw_up=%d\n",
